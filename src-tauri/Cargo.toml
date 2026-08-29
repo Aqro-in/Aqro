@@ -1,0 +1,28 @@
+[package]
+name = "aqro"
+version = "1.0.0"
+description = "Aqro: Desktop terminal-session manager for orchestrating multiple CLI coding agents"
+authors = ["Aqro Team"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0.0", features = [] }
+tauri-plugin-shell = "2.0.0"
+tauri-plugin-fs = "2.0.0"
+tauri-plugin-os = "2.0.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+portable-pty = "0.8"
+tokio = { version = "1.0", features = ["full"] }
+which = "6.0"
+git2 = "0.19"
+dirs = "5.0"
+chrono = "0.4"
+uuid = { version = "1.0", features = ["v4"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

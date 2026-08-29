@@ -1,0 +1,72 @@
+@import '@xterm/xterm/css/xterm.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --bg-base: #090a0f;
+  --bg-surface: #0f1117;
+  --bg-card: #141721;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg-base);
+  color: #f8fafc;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Precision Scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Xterm Custom Overrides */
+.xterm {
+  padding: 6px 10px;
+  font-feature-settings: "liga" 1, "calt" 1;
+}
+
+.xterm-viewport {
+  background-color: transparent !important;
+}
+
+.xterm .xterm-screen {
+  background-color: transparent !important;
+}
+
+.xterm-cursor {
+  outline: none !important;
+}
+
+/* Glass & Card Surfaces */
+.card-surface {
+  background: #141721;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.card-surface-hover:hover {
+  background: #1a1e2b;
+  border-color: rgba(255, 255, 255, 0.15);
+}

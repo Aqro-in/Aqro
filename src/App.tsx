@@ -1,0 +1,510 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Header } from './components/Header';
+import { WorkspaceBar } from './components/WorkspaceBar';
+import { ProjectSidebar } from './components/ProjectSidebar';
+import { TilingGrid } from './components/TilingGrid';
+import { SessionLauncherModal } from './components/SessionLauncherModal';
+import { NewProjectModal } from './components/NewProjectModal';
+import { ProfilesModal } from './components/ProfilesModal';
+import { SkillLibraryModal } from './components/SkillLibraryModal';
+import { GitPanel } from './components/GitPanel';
+import { CommandPalette } from './components/CommandPalette';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { useWorkspace } from './hooks/useWorkspace';
+import {
+  fetchGitStatus,
+  fetchProfiles,
+  fetchSkills,
+  fetchProjects,
+  registerProject,
+  deleteProject,
+  revealProjectInExplorer,
+  selectNativeDirectory,
+} from './services/api';
+import { GitStatus, Profile, AgentType, Project } from './types';
+
+export const App: React.FC = () => {
+  const {
+    workspaces,
+    activeWorkspace,
+    activeWorkspaceId,
+    switchWorkspace,
+    createNewWorkspace,
+    deleteWorkspace,
+    spawnNewPane,
+    closePane,
+    splitActivePane,
+    resizeSplit,
+    setActivePane,
+    toggleMaximize,
+    movePane,
+    moveActivePaneSpatial,
+    toggleFloating,
+    updateFloatingRect,
+    navigatePaneFocus,
+  } = useWorkspace();
+
+  // Projects State
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [isProjectSidebarCollapsed, setIsProjectSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aqro_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  // Modals & Panels State
+  const [isLauncherOpen, setIsLauncherOpen] = useState<boolean>(false);
+  const [isNewProjectOpen, setIsNewProjectOpen] = useState<boolean>(false);
+  const [isProfilesOpen, setIsProfilesOpen] = useState<boolean>(false);
+  const [isSkillsOpen, setIsSkillsOpen] = useState<boolean>(false);
+  const [isGitOpen, setIsGitOpen] = useState<boolean>(false);
+  const [isPaletteOpen, setIsPaletteOpen] = useState<boolean>(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState<boolean>(false);
+
+  // Status & Counts
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [skillsCount, setSkillsCount] = useState<number>(0);
+  const [profilesCount, setProfilesCount] = useState<number>(0);
+
+  // Active Pane CWD
+  const activePane = activeWorkspace.activePaneId
+    ? activeWorkspace.panes[activeWorkspace.activePaneId]
+    : null;
+  const activeCwd = activePane?.cwd || 'C:\\Users\\nambu\\OneDrive\\Desktop\\Projects\\aqro';
+
+  const loadProjects = useCallback(() => {
+    fetchProjects().then(setProjects).catch(() => {});
+  }, []);
+
+  const reloadCounts = useCallback(() => {
+    fetchSkills().then((s) => setSkillsCount(s.length)).catch(() => {});
+    fetchProfiles().then((p) => setProfilesCount(p.length)).catch(() => {});
+    loadProjects();
+  }, [loadProjects]);
+
+  useEffect(() => {
+    reloadCounts();
+  }, [reloadCounts]);
+
+  useEffect(() => {
+    if (activeCwd) {
+      fetchGitStatus(activeCwd).then(setGitStatus).catch(() => {});
+    }
+  }, [activeCwd]);
+
+  // Global Keyboard Shortcuts Listener
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Don't capture when typing in inputs/textareas
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+        if (e.key === 'Escape') {
+          target.blur();
+        }
+        return;
+      }
+
+      // Command Palette: Ctrl+K, Ctrl+Shift+P, or F1
+      if (
+        ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) ||
+        (e.ctrlKey && e.shiftKey && (e.key === 'P' || e.key === 'p')) ||
+        e.key === 'F1'
+      ) {
+        e.preventDefault();
+        setIsPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      // Shortcuts Help: ? or Ctrl+/
+      if (e.key === '?' || (e.ctrlKey && e.key === '/')) {
+        e.preventDefault();
+        setIsShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      // Open Project Directory: Ctrl+O
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'o' || e.key === 'O')) {
+        e.preventDefault();
+        handleOpenProjectFolder();
+        return;
+      }
+
+      // Toggle Project Sidebar: Ctrl+B or Alt+B
+      if (((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) || (e.altKey && (e.key === 'b' || e.key === 'B'))) {
+        e.preventDefault();
+        handleToggleSidebar();
+        return;
+      }
+
+      // Alt modifier shortcuts (Hyprland tiling navigation)
+      if (e.altKey) {
+        // Alt + O: New Project in New Dir
+        if (e.key === 'o' || e.key === 'O') {
+          e.preventDefault();
+          setIsNewProjectOpen(true);
+          return;
+        }
+
+        // Workspace switching: Alt + 1..9
+        if (e.key >= '1' && e.key <= '9') {
+          e.preventDefault();
+          const idx = parseInt(e.key, 10) - 1;
+          if (workspaces[idx]) {
+            switchWorkspace(workspaces[idx].id);
+          }
+          return;
+        }
+
+        // Alt + N: New Session Launcher
+        if (e.key === 'n' || e.key === 'N') {
+          e.preventDefault();
+          setIsLauncherOpen(true);
+          return;
+        }
+
+        // Alt + G: Toggle Git Panel
+        if (e.key === 'g' || e.key === 'G') {
+          e.preventDefault();
+          setIsGitOpen((prev) => !prev);
+          return;
+        }
+
+        // Alt + S: Toggle Skill Library (if not Shift)
+        if (!e.shiftKey && (e.key === 's' || e.key === 'S')) {
+          e.preventDefault();
+          setIsSkillsOpen((prev) => !prev);
+          return;
+        }
+
+        // Alt + P: Toggle Profiles
+        if (e.key === 'p' || e.key === 'P') {
+          e.preventDefault();
+          setIsProfilesOpen((prev) => !prev);
+          return;
+        }
+
+        // Alt + F: Toggle Floating Mode for Active Pane
+        if (e.key === 'f' || e.key === 'F') {
+          e.preventDefault();
+          if (activeWorkspace.activePaneId) {
+            toggleFloating(activeWorkspace.activePaneId);
+          }
+          return;
+        }
+
+        // Alt + M: Maximize/Restore Pane
+        if (e.key === 'm' || e.key === 'M') {
+          e.preventDefault();
+          if (activeWorkspace.activePaneId) {
+            toggleMaximize(activeWorkspace.activePaneId);
+          }
+          return;
+        }
+
+        // Alt + W: Close Active Pane
+        if (e.key === 'w' || e.key === 'W') {
+          e.preventDefault();
+          if (activeWorkspace.activePaneId) {
+            closePane(activeWorkspace.activePaneId);
+          }
+          return;
+        }
+
+        // Alt + Shift + Arrow Keys: Move / Swap Active Window Spatially
+        if (e.shiftKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          moveActivePaneSpatial('left');
+          return;
+        }
+        if (e.shiftKey && e.key === 'ArrowRight') {
+          e.preventDefault();
+          moveActivePaneSpatial('right');
+          return;
+        }
+        if (e.shiftKey && e.key === 'ArrowUp') {
+          e.preventDefault();
+          moveActivePaneSpatial('up');
+          return;
+        }
+        if (e.shiftKey && e.key === 'ArrowDown') {
+          e.preventDefault();
+          moveActivePaneSpatial('down');
+          return;
+        }
+
+        // Alt + Shift + H: Split Horizontal
+        if (e.shiftKey && (e.key === 'H' || e.key === 'h')) {
+          e.preventDefault();
+          splitActivePane('horizontal');
+          return;
+        }
+
+        // Alt + Shift + V: Split Vertical
+        if (e.shiftKey && (e.key === 'V' || e.key === 'v')) {
+          e.preventDefault();
+          splitActivePane('vertical');
+          return;
+        }
+
+        // Alt + H / J / K / L or Arrow Keys: Focus Navigation
+        if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L' || e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
+          e.preventDefault();
+          navigatePaneFocus('next');
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'h' || e.key === 'H' || e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') {
+          e.preventDefault();
+          navigatePaneFocus('prev');
+          return;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    workspaces,
+    activeWorkspace.activePaneId,
+    switchWorkspace,
+    splitActivePane,
+    toggleMaximize,
+    toggleFloating,
+    moveActivePaneSpatial,
+    closePane,
+    navigatePaneFocus,
+  ]);
+
+  const handleToggleSidebar = () => {
+    setIsProjectSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('aqro_sidebar_collapsed', String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleOpenNewProject = () => {
+    setIsNewProjectOpen(true);
+  };
+
+  const handleOpenProjectFolder = async () => {
+    const chosen = await selectNativeDirectory(activeCwd);
+    if (chosen) {
+      const folderName = chosen.split(/[\\/]/).filter(Boolean).pop() || 'Project';
+      registerProject({ path: chosen, name: folderName }).then(loadProjects).catch(() => {});
+      createNewWorkspace(folderName);
+      spawnNewPane({
+        agent: 'agy',
+        cwd: chosen,
+        splitDirection: 'horizontal',
+      });
+      fetchGitStatus(chosen).then(setGitStatus).catch(() => {});
+    }
+  };
+
+  const handleProjectCreated = (projectPath: string, defaultAgent: AgentType, projectName: string) => {
+    registerProject({ path: projectPath, name: projectName, defaultAgent }).then(loadProjects).catch(() => {});
+    createNewWorkspace(projectName);
+    spawnNewPane({
+      agent: defaultAgent,
+      cwd: projectPath,
+      splitDirection: 'horizontal',
+    });
+    fetchGitStatus(projectPath).then(setGitStatus).catch(() => {});
+  };
+
+  const handleSelectProject = (project: Project) => {
+    registerProject({ path: project.path, name: project.name }).then(loadProjects).catch(() => {});
+
+    // Check if a workspace exists for this project path
+    const existingWs = workspaces.find((ws) => {
+      const paneCwd = ws.activePaneId ? ws.panes[ws.activePaneId]?.cwd : null;
+      return paneCwd && paneCwd.replace(/[\\/]+$/, '').toLowerCase() === project.path.replace(/[\\/]+$/, '').toLowerCase();
+    });
+
+    if (existingWs) {
+      switchWorkspace(existingWs.id);
+    } else {
+      createNewWorkspace(project.name);
+      spawnNewPane({
+        agent: project.defaultAgent || 'agy',
+        cwd: project.path,
+        splitDirection: 'horizontal',
+      });
+    }
+
+    fetchGitStatus(project.path).then(setGitStatus).catch(() => {});
+  };
+
+  const handleQuickLaunch = (agent: AgentType) => {
+    spawnNewPane({
+      agent,
+      cwd: activeCwd,
+      splitDirection: 'horizontal',
+    });
+  };
+
+  const handleReAuthenticate = (profile: Profile) => {
+    setIsProfilesOpen(false);
+    spawnNewPane({
+      agent: profile.agent,
+      profileId: profile.id,
+      cwd: activeCwd,
+      splitDirection: 'horizontal',
+    });
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#07090e] text-slate-100 overflow-hidden font-mono select-none">
+      {/* Top Application Header */}
+      <Header
+        gitStatus={gitStatus}
+        skillsCount={skillsCount}
+        profilesCount={profilesCount}
+        activeCwd={activeCwd}
+        onOpenLauncher={() => setIsLauncherOpen(true)}
+        onOpenNewProject={handleOpenNewProject}
+        onOpenProjectFolder={handleOpenProjectFolder}
+        onToggleGit={() => setIsGitOpen((prev) => !prev)}
+        onToggleSkills={() => setIsSkillsOpen((prev) => !prev)}
+        onToggleProfiles={() => setIsProfilesOpen((prev) => !prev)}
+        onOpenCommandPalette={() => setIsPaletteOpen(true)}
+        onOpenShortcuts={() => setIsShortcutsOpen(true)}
+        isGitOpen={isGitOpen}
+        isSkillsOpen={isSkillsOpen}
+        isProfilesOpen={isProfilesOpen}
+      />
+
+      {/* Main Workspace Body with Left Project Sidebar */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Left Sidebar: Project Manager */}
+        <ProjectSidebar
+          projects={projects}
+          activeCwd={activeCwd}
+          isCollapsed={isProjectSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebar}
+          onSelectProject={handleSelectProject}
+          onOpenNewProject={handleOpenNewProject}
+          onOpenProjectFolder={handleOpenProjectFolder}
+          onDeleteProject={async (id) => {
+            await deleteProject(id);
+            loadProjects();
+          }}
+          onRevealProject={async (p) => {
+            await revealProjectInExplorer(p);
+          }}
+        />
+
+        {/* Center/Right: Tab Workspace Bar & Tiling Grid */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
+          {/* Workspace Bar (Hyprland Switcher) */}
+          <WorkspaceBar
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            onSwitchWorkspace={switchWorkspace}
+            onNewWorkspace={() => createNewWorkspace()}
+            onDeleteWorkspace={deleteWorkspace}
+          />
+
+          {/* Main Tiling Grid & Collapsible Git Panel */}
+          <main className="flex-1 flex min-h-0 overflow-hidden relative">
+            <div className="flex-1 h-full min-w-0 min-h-0 relative">
+              <TilingGrid
+                layout={activeWorkspace.layout}
+                panes={activeWorkspace.panes}
+                activePaneId={activeWorkspace.activePaneId}
+                onFocusPane={setActivePane}
+                onClosePane={closePane}
+                onSplitPane={splitActivePane}
+                onResizeSplit={resizeSplit}
+                onToggleMaximize={toggleMaximize}
+                onMovePane={movePane}
+                onToggleFloat={toggleFloating}
+                onUpdateFloatingRect={updateFloatingRect}
+                onOpenLauncher={() => setIsLauncherOpen(true)}
+                onQuickLaunch={handleQuickLaunch}
+                onOpenSkills={() => setIsSkillsOpen(true)}
+              />
+            </div>
+
+            {/* Collapsible VS Code style Git Panel */}
+            <GitPanel
+              isOpen={isGitOpen}
+              onClose={() => setIsGitOpen(false)}
+              activeCwd={activeCwd}
+              onStatusChange={setGitStatus}
+            />
+          </main>
+        </div>
+      </div>
+
+      {/* Interactive Modals */}
+      <NewProjectModal
+        isOpen={isNewProjectOpen}
+        onClose={() => setIsNewProjectOpen(false)}
+        defaultTargetDir={activeCwd}
+        onProjectCreated={handleProjectCreated}
+      />
+
+      <SessionLauncherModal
+        isOpen={isLauncherOpen}
+        onClose={() => setIsLauncherOpen(false)}
+        onLaunch={spawnNewPane}
+        defaultCwd={activeCwd}
+      />
+
+      <ProfilesModal
+        isOpen={isProfilesOpen}
+        onClose={() => setIsProfilesOpen(false)}
+        onReAuthenticate={handleReAuthenticate}
+        onProfilesUpdated={reloadCounts}
+      />
+
+      <SkillLibraryModal
+        isOpen={isSkillsOpen}
+        onClose={() => setIsSkillsOpen(false)}
+        activeCwd={activeCwd}
+        onSkillsUpdated={reloadCounts}
+      />
+
+      <CommandPalette
+        isOpen={isPaletteOpen}
+        onClose={() => setIsPaletteOpen(false)}
+        onQuickLaunch={handleQuickLaunch}
+        onOpenLauncher={() => setIsLauncherOpen(true)}
+        onOpenNewProject={handleOpenNewProject}
+        onOpenProjectFolder={handleOpenProjectFolder}
+        onSplitHorizontal={() => splitActivePane('horizontal')}
+        onSplitVertical={() => splitActivePane('vertical')}
+        onToggleMaximize={() => {
+          if (activeWorkspace.activePaneId) {
+            toggleMaximize(activeWorkspace.activePaneId);
+          }
+        }}
+        onMoveLeft={() => moveActivePaneSpatial('left')}
+        onMoveRight={() => moveActivePaneSpatial('right')}
+        onMoveUp={() => moveActivePaneSpatial('up')}
+        onMoveDown={() => moveActivePaneSpatial('down')}
+        onToggleFloating={() => {
+          if (activeWorkspace.activePaneId) {
+            toggleFloating(activeWorkspace.activePaneId);
+          }
+        }}
+        onToggleGit={() => setIsGitOpen((prev) => !prev)}
+        onToggleSkills={() => setIsSkillsOpen((prev) => !prev)}
+        onToggleProfiles={() => setIsProfilesOpen((prev) => !prev)}
+        onNewWorkspace={() => createNewWorkspace()}
+        onOpenShortcuts={() => setIsShortcutsOpen(true)}
+      />
+
+      <KeyboardShortcutsModal
+        isOpen={isShortcutsOpen}
+        onClose={() => setIsShortcutsOpen(false)}
+      />
+    </div>
+  );
+};
+
