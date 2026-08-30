@@ -111,6 +111,48 @@ app.get('/api/skills', (req, res) => {
   }
 });
 
+app.get('/api/skills/marketplace', (req, res) => {
+  try {
+    const { search, category, source } = req.query as {
+      search?: string;
+      category?: string;
+      source?: string;
+    };
+    const items = skillLibrary.listMarketplace({ search, category, source });
+    res.json({ success: true, skills: items });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/skills/install', (req, res) => {
+  try {
+    const { skillId } = req.body;
+    if (!skillId) {
+      return res.status(400).json({ success: false, error: 'skillId is required' });
+    }
+    const skill = skillLibrary.installMarketplaceSkill(skillId);
+    broadcastWs({ type: 'skills:changed' });
+    res.json({ success: true, skill });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/skills/import-url', async (req, res) => {
+  try {
+    const { url } = req.body;
+    if (!url) {
+      return res.status(400).json({ success: false, error: 'url is required' });
+    }
+    const skill = await skillLibrary.importSkillFromUrl(url);
+    broadcastWs({ type: 'skills:changed' });
+    res.json({ success: true, skill });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 app.get('/api/skills/:name', (req, res) => {
   try {
     const skill = skillLibrary.getSkill(req.params.name);

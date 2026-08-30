@@ -1,10 +1,24 @@
-import { AgentType, AgentInfo, Profile, Skill, Project, PtySession, GitStatus, GitCommit, GitFileStatus } from '../server/types';
+import {
+  AgentType,
+  AgentInfo,
+  Profile,
+  Skill,
+  SkillSource,
+  MarketplaceSkill,
+  Project,
+  PtySession,
+  GitStatus,
+  GitCommit,
+  GitFileStatus,
+} from '../server/types';
 
 export type {
   AgentType,
   AgentInfo,
   Profile,
   Skill,
+  SkillSource,
+  MarketplaceSkill,
   Project,
   PtySession,
   GitStatus,

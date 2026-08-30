@@ -1,6 +1,6 @@
 {
   "name": "aqro",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Aqro: Desktop terminal-session manager for orchestrating multiple CLI coding agents",
   "main": "electron/main.cjs",

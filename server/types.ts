@@ -28,6 +28,25 @@ export interface Profile {
   updatedAt: string;
 }
 
+export type SkillSource = 'claude' | 'agy' | 'opensource';
+
+export interface MarketplaceSkill {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  category: string;
+  source: SkillSource;
+  author: string;
+  version: string;
+  downloads: number;
+  stars: number;
+  triggerConditions: string[];
+  tags: string[];
+  content: string;
+  isInstalled?: boolean;
+}
+
 export interface Skill {
   name: string;
   title: string;
@@ -38,6 +57,7 @@ export interface Skill {
   files: string[];
   tags: string[];
   updatedAt: string;
+  source?: SkillSource;
 }
 
 export interface Project {

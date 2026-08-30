@@ -1,4 +1,4 @@
-import { AgentInfo, Profile, Skill, GitStatus, GitCommit, PtySession, AgentType, Project } from '../types';
+import { AgentInfo, Profile, Skill, MarketplaceSkill, GitStatus, GitCommit, PtySession, AgentType, Project } from '../types';
 
 const API_BASE = (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')
   ? 'http://127.0.0.1:45678/api'
@@ -58,6 +58,44 @@ export async function fetchSkills(): Promise<Skill[]> {
   const res = await fetch(`${API_BASE}/skills`);
   const data = await res.json();
   return data.skills || [];
+}
+
+export async function fetchMarketplaceSkills(params?: {
+  search?: string;
+  category?: string;
+  source?: string;
+}): Promise<MarketplaceSkill[]> {
+  const query = new URLSearchParams();
+  if (params?.search) query.append('search', params.search);
+  if (params?.category) query.append('category', params.category);
+  if (params?.source) query.append('source', params.source);
+
+  const qs = query.toString() ? `?${query.toString()}` : '';
+  const res = await fetch(`${API_BASE}/skills/marketplace${qs}`);
+  const data = await res.json();
+  return data.skills || [];
+}
+
+export async function installMarketplaceSkill(skillId: string): Promise<Skill> {
+  const res = await fetch(`${API_BASE}/skills/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ skillId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to install skill');
+  return data.skill;
+}
+
+export async function importSkillFromUrl(url: string): Promise<Skill> {
+  const res = await fetch(`${API_BASE}/skills/import-url`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to import skill from URL');
+  return data.skill;
 }
 
 export async function saveSkill(skill: {

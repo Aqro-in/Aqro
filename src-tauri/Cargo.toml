@@ -1,6 +1,6 @@
 [package]
 name = "aqro"
-version = "1.0.0"
+version = "1.1.0"
 description = "Aqro: Desktop terminal-session manager for orchestrating multiple CLI coding agents"
 authors = ["Aqro Team"]
 edition = "2021"

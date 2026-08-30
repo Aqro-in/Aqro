@@ -52,11 +52,13 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 - Each pane displays an account badge (e.g. `[default]`, `[work]`, `[personal]`).
 - Settings & Profiles manager (`Alt+P`) allows adding new profiles, configuring custom environment variables, deleting profiles, and one-click re-authentication in an isolated terminal pane.
 
-### 4. Shared Skill Library (`~/.aqro/skills/`)
-- Persistent filesystem store with `SKILL.md` documents containing frontmatter triggers, tags, and instructions.
-- Includes starter skills: `code-reviewer`, `git-workflow`, `security-auditor`, and `tdd-assistant`.
-- Search, preview, and edit skills in real-time with the built-in Markdown editor.
-- **Inject to Active Project**: Copies/links skills into the active workspace's agent folder (`.agents/skills/<name>/SKILL.md` for Antigravity, `.claude/skills/` for Claude, etc.).
+### 4. 1-Click Skill Library & Open-Source Hub (`~/.aqro/skills/`)
+- **1-Click Skill Marketplace**: Browse a curated registry of 25+ production-grade skills across **Anthropic / Claude Code**, **Google Antigravity / Gemini**, and **Open-Source Community** ecosystems.
+- **1-Click Installation**: Install any skill directly into `~/.aqro/skills/<name>/SKILL.md` with instant status feedback and WebSocket synchronization across all panes.
+- **GitHub & Remote URL Importer**: Paste any public GitHub Markdown link, Gist, or raw URL to automatically parse frontmatter and install custom skills in 1-click.
+- **Category & Source Filtering**: Filter by Architecture, Frontend, Backend, DevOps, Security, Testing, Languages (TypeScript, Python, Rust, Go), and AI/Prompt Engineering.
+- **Inject to Active Project**: 1-click inject into the active workspace's agent folder (`.agents/skills/<name>/SKILL.md` for Antigravity, `.claude/skills/` for Claude, etc.).
+- **Built-in Skill Creator & Editor**: Full Markdown editor with live frontmatter parsing, trigger condition tags, and validation.
 - **New Project Scaffolder**: 1-click project directory creation with Git initialization and pre-installed skills.
 
 ### 5. VS Code-Style Git Source Control Panel
@@ -95,7 +97,7 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 
 ### 1. Launch Native Desktop App (.exe)
 You can directly run the compiled standalone Windows desktop executable:
-- **Standalone `.exe`**: [release/Aqro.exe](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/release/Aqro.exe) (or `release/Aqro 1.0.0.exe`)
+- **Standalone `.exe`**: [release/Aqro.exe](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/release/Aqro.exe) (or `release/Aqro Setup 1.1.0.exe` / `release/Aqro 1.1.0.exe`)
 - **Unpacked Folder**: [release/win-unpacked/Aqro.exe](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/release/win-unpacked/Aqro.exe)
 - **1-Click Quick Launcher**: Double-click [launch-aqro.bat](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/launch-aqro.bat) in the project root.
 
