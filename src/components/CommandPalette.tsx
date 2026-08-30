@@ -39,6 +39,10 @@ interface CommandPaletteProps {
   onMoveUp?: () => void;
   onMoveDown?: () => void;
   onToggleFloating?: () => void;
+  onEqualizeSplits?: () => void;
+  onRotateLayout?: () => void;
+  onToggleScratchpad?: () => void;
+  onOpenBroadcast?: () => void;
   onToggleGit: () => void;
   onToggleSkills: () => void;
   onToggleProfiles: () => void;
@@ -61,6 +65,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onMoveUp,
   onMoveDown,
   onToggleFloating,
+  onEqualizeSplits,
+  onRotateLayout,
+  onToggleScratchpad,
+  onOpenBroadcast,
   onToggleGit,
   onToggleSkills,
   onToggleProfiles,
@@ -172,6 +180,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <Maximize2 className="w-4 h-4 text-accent-cyan" />,
       shortcut: 'Alt+M',
       action: () => onToggleMaximize(),
+    },
+    {
+      id: 'equalize-splits',
+      title: 'Equalize All Pane Splits (50/50)',
+      category: 'Tiling',
+      icon: <Columns className="w-4 h-4 text-accent-cyan" />,
+      shortcut: 'Alt+E',
+      action: () => onEqualizeSplits?.(),
+    },
+    {
+      id: 'rotate-layout',
+      title: 'Rotate Split Layout Direction (H <-> V)',
+      category: 'Tiling',
+      icon: <Rows className="w-4 h-4 text-accent-cyan" />,
+      shortcut: 'Alt+R',
+      action: () => onRotateLayout?.(),
+    },
+    {
+      id: 'broadcast-command',
+      title: 'Multi-Cast Broadcast Input to Panes',
+      category: 'Agents',
+      icon: <Terminal className="w-4 h-4 text-accent-cyan" />,
+      shortcut: 'Ctrl+Shift+B',
+      action: () => onOpenBroadcast?.(),
+    },
+    {
+      id: 'toggle-scratchpad',
+      title: 'Toggle Shared Scratchpad & Prompt Vault',
+      category: 'Tools',
+      icon: <BookOpen className="w-4 h-4 text-accent-cyan" />,
+      shortcut: 'Alt+C',
+      action: () => onToggleScratchpad?.(),
     },
     {
       id: 'new-project',

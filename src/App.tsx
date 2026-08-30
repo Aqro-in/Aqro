@@ -10,6 +10,8 @@ import { SkillLibraryModal } from './components/SkillLibraryModal';
 import { GitPanel } from './components/GitPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { ScratchpadDrawer } from './components/ScratchpadDrawer';
+import { BroadcastModal } from './components/BroadcastModal';
 import { useWorkspace } from './hooks/useWorkspace';
 import {
   fetchGitStatus,
@@ -21,6 +23,7 @@ import {
   revealProjectInExplorer,
   selectNativeDirectory,
 } from './services/api';
+import { wsClient } from './services/websocket';
 import { GitStatus, Profile, AgentType, Project } from './types';
 
 export const App: React.FC = () => {
@@ -31,10 +34,15 @@ export const App: React.FC = () => {
     switchWorkspace,
     createNewWorkspace,
     deleteWorkspace,
+    renameWorkspace,
     spawnNewPane,
     closePane,
     splitActivePane,
     resizeSplit,
+    equalizeSplits,
+    rotateLayout,
+    restartPaneSession,
+    broadcastInput,
     setActivePane,
     toggleMaximize,
     movePane,
@@ -62,6 +70,8 @@ export const App: React.FC = () => {
   const [isGitOpen, setIsGitOpen] = useState<boolean>(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState<boolean>(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState<boolean>(false);
+  const [isScratchpadOpen, setIsScratchpadOpen] = useState<boolean>(false);
+  const [isBroadcastOpen, setIsBroadcastOpen] = useState<boolean>(false);
 
   // Status & Counts
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
@@ -138,8 +148,36 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Broadcast Modal: Ctrl+Shift+B
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'B' || e.key === 'b')) {
+        e.preventDefault();
+        setIsBroadcastOpen((prev) => !prev);
+        return;
+      }
+
       // Alt modifier shortcuts (Hyprland tiling navigation)
       if (e.altKey) {
+        // Alt + C: Toggle Scratchpad
+        if (e.key === 'c' || e.key === 'C') {
+          e.preventDefault();
+          setIsScratchpadOpen((prev) => !prev);
+          return;
+        }
+
+        // Alt + E: Equalize Splits
+        if (e.key === 'e' || e.key === 'E') {
+          e.preventDefault();
+          equalizeSplits();
+          return;
+        }
+
+        // Alt + R: Rotate Layout
+        if (e.key === 'r' || e.key === 'R') {
+          e.preventDefault();
+          rotateLayout();
+          return;
+        }
+
         // Alt + O: New Project in New Dir
         if (e.key === 'o' || e.key === 'O') {
           e.preventDefault();
@@ -371,11 +409,16 @@ export const App: React.FC = () => {
         onToggleGit={() => setIsGitOpen((prev) => !prev)}
         onToggleSkills={() => setIsSkillsOpen((prev) => !prev)}
         onToggleProfiles={() => setIsProfilesOpen((prev) => !prev)}
+        onToggleScratchpad={() => setIsScratchpadOpen((prev) => !prev)}
+        onOpenBroadcast={() => setIsBroadcastOpen(true)}
+        onEqualizeSplits={equalizeSplits}
+        onRotateLayout={rotateLayout}
         onOpenCommandPalette={() => setIsPaletteOpen(true)}
         onOpenShortcuts={() => setIsShortcutsOpen(true)}
         isGitOpen={isGitOpen}
         isSkillsOpen={isSkillsOpen}
         isProfilesOpen={isProfilesOpen}
+        isScratchpadOpen={isScratchpadOpen}
       />
 
       {/* Main Workspace Body with Left Project Sidebar */}
@@ -407,6 +450,7 @@ export const App: React.FC = () => {
             onSwitchWorkspace={switchWorkspace}
             onNewWorkspace={() => createNewWorkspace()}
             onDeleteWorkspace={deleteWorkspace}
+            onRenameWorkspace={renameWorkspace}
           />
 
           {/* Main Tiling Grid & Collapsible Git Panel */}
@@ -424,6 +468,7 @@ export const App: React.FC = () => {
                 onMovePane={movePane}
                 onToggleFloat={toggleFloating}
                 onUpdateFloatingRect={updateFloatingRect}
+                onRestartPane={restartPaneSession}
                 onOpenLauncher={() => setIsLauncherOpen(true)}
                 onQuickLaunch={handleQuickLaunch}
                 onOpenSkills={() => setIsSkillsOpen(true)}
@@ -437,9 +482,30 @@ export const App: React.FC = () => {
               activeCwd={activeCwd}
               onStatusChange={setGitStatus}
             />
+
+            {/* Shared Inter-Agent Scratchpad & Prompt Vault Drawer */}
+            <ScratchpadDrawer
+              isOpen={isScratchpadOpen}
+              onClose={() => setIsScratchpadOpen(false)}
+              activePaneId={activeWorkspace.activePaneId}
+              activeSessionId={activePane?.sessionId || null}
+              onSendToTerminal={(text) => {
+                if (activePane?.sessionId) {
+                  wsClient.sendPtyInput(activePane.sessionId, text);
+                }
+              }}
+            />
           </main>
         </div>
       </div>
+
+      {/* Multi-Cast Broadcast Input Modal */}
+      <BroadcastModal
+        isOpen={isBroadcastOpen}
+        onClose={() => setIsBroadcastOpen(false)}
+        panes={activeWorkspace.panes}
+        onBroadcast={broadcastInput}
+      />
 
       {/* Interactive Modals */}
       <NewProjectModal
@@ -493,6 +559,10 @@ export const App: React.FC = () => {
             toggleFloating(activeWorkspace.activePaneId);
           }
         }}
+        onEqualizeSplits={equalizeSplits}
+        onRotateLayout={rotateLayout}
+        onToggleScratchpad={() => setIsScratchpadOpen((prev) => !prev)}
+        onOpenBroadcast={() => setIsBroadcastOpen(true)}
         onToggleGit={() => setIsGitOpen((prev) => !prev)}
         onToggleSkills={() => setIsSkillsOpen((prev) => !prev)}
         onToggleProfiles={() => setIsProfilesOpen((prev) => !prev)}

@@ -150,6 +150,28 @@ function insertPaneRelative(
   return root;
 }
 
+function equalizeTreeSplits(root: LayoutNode | null): LayoutNode | null {
+  if (!root) return null;
+  if (root.type === 'pane') return root;
+  return {
+    ...root,
+    ratio: 0.5,
+    first: equalizeTreeSplits(root.first)!,
+    second: equalizeTreeSplits(root.second)!,
+  };
+}
+
+function rotateTreeDirections(root: LayoutNode | null): LayoutNode | null {
+  if (!root) return null;
+  if (root.type === 'pane') return root;
+  return {
+    ...root,
+    direction: root.direction === 'horizontal' ? 'vertical' : 'horizontal',
+    first: rotateTreeDirections(root.first)!,
+    second: rotateTreeDirections(root.second)!,
+  };
+}
+
 function collectAllPaneIds(root: LayoutNode | null): string[] {
   if (!root) return [];
   if (root.type === 'pane') return [root.paneId];
@@ -700,6 +722,85 @@ export function useWorkspace() {
     });
   }, [workspaces]);
 
+  const equalizeSplits = useCallback(() => {
+    updateActiveWorkspace((ws) => {
+      if (!ws.layout) return ws;
+      return {
+        ...ws,
+        layout: equalizeTreeSplits(ws.layout),
+      };
+    });
+  }, [updateActiveWorkspace]);
+
+  const rotateLayout = useCallback(() => {
+    updateActiveWorkspace((ws) => {
+      if (!ws.layout) return ws;
+      return {
+        ...ws,
+        layout: rotateTreeDirections(ws.layout),
+      };
+    });
+  }, [updateActiveWorkspace]);
+
+  const renameWorkspace = useCallback((id: string, newName: string) => {
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, name: newName.trim() || w.name } : w))
+    );
+  }, []);
+
+  const restartPaneSession = useCallback(
+    async (paneId: string) => {
+      const pane = activeWorkspace.panes[paneId];
+      if (!pane) return;
+
+      try {
+        if (pane.sessionId) {
+          await killSession(pane.sessionId).catch(() => {});
+        }
+
+        const session = await spawnSession({
+          agent: pane.agent,
+          profileId: pane.profileId,
+          cwd: pane.cwd,
+          args: pane.args,
+        });
+
+        updateActiveWorkspace((ws) => {
+          const currentPane = ws.panes[paneId];
+          if (!currentPane) return ws;
+
+          return {
+            ...ws,
+            panes: {
+              ...ws.panes,
+              [paneId]: {
+                ...currentPane,
+                sessionId: session.id,
+                title: session.title,
+                status: 'running',
+              },
+            },
+          };
+        });
+      } catch (e) {
+        console.error('Failed to restart pane session:', e);
+      }
+    },
+    [activeWorkspace.panes, updateActiveWorkspace]
+  );
+
+  const broadcastInput = useCallback(
+    (targetPaneIds: string[], data: string) => {
+      targetPaneIds.forEach((pid) => {
+        const pane = activeWorkspace.panes[pid];
+        if (pane && pane.sessionId) {
+          wsClient.sendPtyInput(pane.sessionId, data);
+        }
+      });
+    },
+    [activeWorkspace.panes]
+  );
+
   return {
     workspaces,
     activeWorkspace,
@@ -707,10 +808,15 @@ export function useWorkspace() {
     switchWorkspace,
     createNewWorkspace,
     deleteWorkspace,
+    renameWorkspace,
     spawnNewPane,
     closePane,
     splitActivePane,
     resizeSplit,
+    equalizeSplits,
+    rotateLayout,
+    restartPaneSession,
+    broadcastInput,
     setActivePane,
     toggleMaximize,
     movePane,

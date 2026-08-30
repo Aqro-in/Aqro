@@ -11,6 +11,10 @@ import {
   FolderPlus,
   ChevronDown,
   ExternalLink,
+  FileEdit,
+  Radio,
+  Columns,
+  RotateCw,
 } from 'lucide-react';
 import { GitStatus } from '../types';
 
@@ -25,11 +29,16 @@ interface HeaderProps {
   onToggleGit: () => void;
   onToggleSkills: () => void;
   onToggleProfiles: () => void;
+  onToggleScratchpad: () => void;
+  onOpenBroadcast: () => void;
+  onEqualizeSplits: () => void;
+  onRotateLayout: () => void;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   isGitOpen: boolean;
   isSkillsOpen: boolean;
   isProfilesOpen: boolean;
+  isScratchpadOpen: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -43,11 +52,16 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleGit,
   onToggleSkills,
   onToggleProfiles,
+  onToggleScratchpad,
+  onOpenBroadcast,
+  onEqualizeSplits,
+  onRotateLayout,
   onOpenCommandPalette,
   onOpenShortcuts,
   isGitOpen,
   isSkillsOpen,
   isProfilesOpen,
+  isScratchpadOpen,
 }) => {
   const [isProjectMenuOpen, setIsProjectMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -198,6 +212,46 @@ export const Header: React.FC<HeaderProps> = ({
               +{stagedCount} ~{unstagedCount}
             </span>
           )}
+        </button>
+
+        {/* Layout Equalize & Rotate Quick Actions */}
+        <button
+          onClick={() => onEqualizeSplits()}
+          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-cyan hover:border-border-muted transition-colors"
+          title="Equalize Pane Splits (Alt+E)"
+        >
+          <Columns className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          onClick={() => onRotateLayout()}
+          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-cyan hover:border-border-muted transition-colors"
+          title="Rotate Split Direction (Alt+R)"
+        >
+          <RotateCw className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Multi-Cast Broadcast Input Trigger */}
+        <button
+          onClick={() => onOpenBroadcast()}
+          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-cyan hover:border-border-muted transition-colors"
+          title="Broadcast Input to Panes (Ctrl+Shift+B)"
+        >
+          <Radio className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Scratchpad Button */}
+        <button
+          onClick={() => onToggleScratchpad()}
+          className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono transition-all ${
+            isScratchpadOpen
+              ? 'bg-accent-cyan/15 border-accent-cyan/40 text-accent-cyan font-semibold'
+              : 'bg-bg-card border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary'
+          }`}
+          title="Inter-Agent Scratchpad & Prompts (Alt+C)"
+        >
+          <FileEdit className="w-3 h-3 text-accent-cyan" />
+          <span>Scratchpad</span>
         </button>
 
         {/* Skills Library Button */}

@@ -361,6 +361,96 @@ app.post('/api/git/checkout', async (req, res) => {
   }
 });
 
+app.post('/api/git/push', async (req, res) => {
+  try {
+    const { cwd } = req.body;
+    const output = await gitManager.push(cwd);
+    broadcastWs({ type: 'git:changed', cwd });
+    res.json({ success: true, output });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/git/pull', async (req, res) => {
+  try {
+    const { cwd } = req.body;
+    const output = await gitManager.pull(cwd);
+    broadcastWs({ type: 'git:changed', cwd });
+    res.json({ success: true, output });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/git/stash', async (req, res) => {
+  try {
+    const { cwd, message } = req.body;
+    const output = await gitManager.stash(cwd, message);
+    broadcastWs({ type: 'git:changed', cwd });
+    res.json({ success: true, output });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/git/stash-pop', async (req, res) => {
+  try {
+    const { cwd } = req.body;
+    const output = await gitManager.stashPop(cwd);
+    broadcastWs({ type: 'git:changed', cwd });
+    res.json({ success: true, output });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/git/commit-diff', async (req, res) => {
+  try {
+    const cwd = (req.query.cwd as string) || process.cwd();
+    const hash = req.query.hash as string;
+    if (!hash) {
+      return res.status(400).json({ success: false, error: 'Commit hash is required' });
+    }
+    const diff = await gitManager.getCommitDiff(cwd, hash);
+    res.json({ success: true, diff });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// --- Inter-Agent Scratchpad Endpoints ---
+const SCRATCHPAD_FILE = path.join(os.homedir(), '.aqro', 'scratchpad.md');
+
+app.get('/api/scratchpad', (req, res) => {
+  try {
+    if (!fs.existsSync(path.dirname(SCRATCHPAD_FILE))) {
+      fs.mkdirSync(path.dirname(SCRATCHPAD_FILE), { recursive: true });
+    }
+    let content = '';
+    if (fs.existsSync(SCRATCHPAD_FILE)) {
+      content = fs.readFileSync(SCRATCHPAD_FILE, 'utf-8');
+    }
+    res.json({ success: true, content });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/scratchpad', (req, res) => {
+  try {
+    const { content } = req.body;
+    if (!fs.existsSync(path.dirname(SCRATCHPAD_FILE))) {
+      fs.mkdirSync(path.dirname(SCRATCHPAD_FILE), { recursive: true });
+    }
+    fs.writeFileSync(SCRATCHPAD_FILE, typeof content === 'string' ? content : '', 'utf-8');
+    broadcastWs({ type: 'scratchpad:changed', content });
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // --- PTY Session Endpoints ---
 app.get('/api/sessions', (req, res) => {
   try {

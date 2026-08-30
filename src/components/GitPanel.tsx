@@ -14,16 +14,25 @@ import {
   FilePlus,
   FileX,
   FileEdit,
+  ArrowUp,
+  ArrowDown,
+  Archive,
+  FolderSync,
 } from 'lucide-react';
 import { GitStatus, GitCommit, GitFileStatus } from '../types';
 import {
   fetchGitStatus,
   fetchGitLog,
   fetchGitDiff,
+  fetchGitCommitDiff,
   gitStage,
   gitUnstage,
   gitDiscard,
   gitCommit,
+  gitPush,
+  gitPull,
+  gitStash,
+  gitStashPop,
   fetchGitBranches,
   gitCheckout,
 } from '../services/api';
@@ -52,6 +61,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   const [isCommitsCollapsed, setIsCommitsCollapsed] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   // Diff Modal State
   const [diffModalFile, setDiffModalFile] = useState<string | null>(null);
@@ -162,6 +172,60 @@ export const GitPanel: React.FC<GitPanelProps> = ({
     }
   };
 
+  const handlePush = async () => {
+    setIsSyncing(true);
+    try {
+      await gitPush(activeCwd);
+      refreshGit();
+    } catch (e: any) {
+      alert(e.message || 'Git Push failed');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handlePull = async () => {
+    setIsSyncing(true);
+    try {
+      await gitPull(activeCwd);
+      refreshGit();
+    } catch (e: any) {
+      alert(e.message || 'Git Pull failed');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleStash = async () => {
+    const msg = prompt('Enter stash message (optional):');
+    try {
+      await gitStash(activeCwd, msg || undefined);
+      refreshGit();
+    } catch (e: any) {
+      alert(e.message || 'Git Stash failed');
+    }
+  };
+
+  const handleStashPop = async () => {
+    try {
+      await gitStashPop(activeCwd);
+      refreshGit();
+    } catch (e: any) {
+      alert(e.message || 'Git Stash Pop failed');
+    }
+  };
+
+  const handleOpenCommitDiff = async (commit: GitCommit) => {
+    try {
+      const diff = await fetchGitCommitDiff(activeCwd, commit.hash);
+      setDiffModalFile(`Commit ${commit.shortHash}: ${commit.message}`);
+      setDiffContent(diff);
+      setDiffIsStaged(false);
+    } catch (e) {
+      console.error('Failed to load commit diff:', e);
+    }
+  };
+
   if (!isOpen) return null;
 
   const staged = status?.staged || [];
@@ -191,6 +255,48 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1">
+            {/* Pull */}
+            <button
+              onClick={handlePull}
+              disabled={isSyncing}
+              className={`p-1.5 rounded text-fg-muted hover:text-accent-cyan hover:bg-bg-hover transition-colors ${
+                isSyncing ? 'animate-pulse text-accent-cyan' : ''
+              }`}
+              title="Pull from remote (git pull)"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Push */}
+            <button
+              onClick={handlePush}
+              disabled={isSyncing}
+              className={`p-1.5 rounded text-fg-muted hover:text-accent-cyan hover:bg-bg-hover transition-colors ${
+                isSyncing ? 'animate-pulse text-accent-cyan' : ''
+              }`}
+              title="Push to remote (git push)"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Stash */}
+            <button
+              onClick={handleStash}
+              className="p-1.5 rounded text-fg-muted hover:text-accent-amber hover:bg-bg-hover transition-colors"
+              title="Stash uncommitted changes (git stash)"
+            >
+              <Archive className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Pop Stash */}
+            <button
+              onClick={handleStashPop}
+              className="p-1.5 rounded text-fg-muted hover:text-accent-emerald hover:bg-bg-hover transition-colors"
+              title="Pop latest stash (git stash pop)"
+            >
+              <FolderSync className="w-3.5 h-3.5" />
+            </button>
+
             <button
               onClick={refreshGit}
               disabled={isRefreshing}
@@ -211,25 +317,42 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           </div>
         </div>
 
-        {/* Branch Selector */}
+        {/* Branch Selector & Ahead/Behind indicator */}
         <div className="px-3.5 py-2 bg-bg-base border-b border-border-subtle flex items-center justify-between text-xs">
-          <span className="text-[11px] text-fg-muted font-mono">Branch:</span>
-          {branches.length > 1 ? (
-            <select
-              value={status?.branch || 'HEAD'}
-              onChange={(e) => handleBranchChange(e.target.value)}
-              className="bg-bg-card border border-border-subtle rounded px-2 py-0.5 text-xs font-mono text-accent-cyan focus:outline-none focus:border-accent-cyan"
-            >
-              {branches.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-xs font-mono text-accent-cyan font-medium">
-              {status?.branch || 'main'}
-            </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[11px] text-fg-muted font-mono">Branch:</span>
+            {branches.length > 1 ? (
+              <select
+                value={status?.branch || 'HEAD'}
+                onChange={(e) => handleBranchChange(e.target.value)}
+                className="bg-bg-card border border-border-subtle rounded px-2 py-0.5 text-xs font-mono text-accent-cyan focus:outline-none focus:border-accent-cyan truncate max-w-[140px]"
+              >
+                {branches.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-xs font-mono text-accent-cyan font-medium">
+                {status?.branch || 'main'}
+              </span>
+            )}
+          </div>
+
+          {status && (status.ahead > 0 || status.behind > 0) && (
+            <div className="flex items-center gap-1 font-mono text-[10px]">
+              {status.ahead > 0 && (
+                <span className="text-accent-emerald flex items-center" title={`${status.ahead} commit(s) ahead of remote`}>
+                  ↑{status.ahead}
+                </span>
+              )}
+              {status.behind > 0 && (
+                <span className="text-accent-amber flex items-center" title={`${status.behind} commit(s) behind remote`}>
+                  ↓{status.behind}
+                </span>
+              )}
+            </div>
           )}
         </div>
 
@@ -421,15 +544,20 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   commits.map((c) => (
                     <div
                       key={c.hash}
-                      className="p-2 rounded bg-bg-base border border-border-subtle text-xs space-y-1"
+                      onClick={() => handleOpenCommitDiff(c)}
+                      className="p-2 rounded bg-bg-base border border-border-subtle hover:border-accent-cyan/40 hover:bg-bg-card transition-all cursor-pointer text-xs space-y-1 group"
+                      title="Click to view commit diff & details"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-[10px] text-accent-cyan font-bold">
-                          {c.shortHash}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <CommitIcon className="w-3 h-3 text-accent-cyan group-hover:rotate-12 transition-transform" />
+                          <span className="font-mono text-[10px] text-accent-cyan font-bold">
+                            {c.shortHash}
+                          </span>
+                        </div>
                         <span className="text-[10px] text-fg-dim font-mono">{c.date}</span>
                       </div>
-                      <div className="text-[11px] text-fg-secondary font-mono truncate" title={c.message}>
+                      <div className="text-[11px] text-fg-secondary group-hover:text-fg-primary font-mono truncate" title={c.message}>
                         {c.message}
                       </div>
                     </div>

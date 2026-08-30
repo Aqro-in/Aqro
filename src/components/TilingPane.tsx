@@ -23,6 +23,7 @@ interface TilingPaneProps {
   onToggleMaximize: () => void;
   onToggleFloat?: () => void;
   onStartDrag?: (paneId: string, e: React.PointerEvent) => void;
+  onRestart?: () => void;
 }
 
 const AGENT_META: Record<string, { label: string; badgeClass: string }> = {
@@ -58,6 +59,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
   onToggleMaximize,
   onToggleFloat,
   onStartDrag,
+  onRestart,
 }) => {
   const meta = AGENT_META[pane.agent] || AGENT_META.custom;
 
@@ -196,6 +198,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
           sessionId={pane.sessionId}
           isActive={isActive}
           onFocus={onFocus}
+          onRestart={onRestart}
         />
       </div>
     </div>

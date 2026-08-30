@@ -291,6 +291,72 @@ export async function gitCheckout(cwd: string, branch: string): Promise<boolean>
   return data.success;
 }
 
+export async function gitPush(cwd: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/git/push`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cwd }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Git push failed');
+  return data.output || 'Push successful';
+}
+
+export async function gitPull(cwd: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/git/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cwd }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Git pull failed');
+  return data.output || 'Pull successful';
+}
+
+export async function gitStash(cwd: string, message?: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/git/stash`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cwd, message }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Git stash failed');
+  return data.output || 'Stash successful';
+}
+
+export async function gitStashPop(cwd: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/git/stash-pop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cwd }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Git stash pop failed');
+  return data.output || 'Stash popped successfully';
+}
+
+export async function fetchGitCommitDiff(cwd: string, hash: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/git/commit-diff?cwd=${encodeURIComponent(cwd)}&hash=${encodeURIComponent(hash)}`);
+  const data = await res.json();
+  return data.diff || '';
+}
+
+export async function fetchScratchpad(): Promise<string> {
+  const res = await fetch(`${API_BASE}/scratchpad`);
+  const data = await res.json();
+  return data.content || '';
+}
+
+export async function saveScratchpad(content: string): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/scratchpad`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  });
+  const data = await res.json();
+  return data.success;
+}
+
 export async function spawnSession(params: {
   agent: AgentType;
   profileId?: string;

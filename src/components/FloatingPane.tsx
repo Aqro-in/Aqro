@@ -21,6 +21,7 @@ interface FloatingPaneProps {
   onToggleMaximize: () => void;
   onUpdateRect: (rect: PaneRect) => void;
   onStartDragForTilingSnap?: (e: React.PointerEvent) => void;
+  onRestart?: () => void;
 }
 
 const AGENT_META: Record<string, { label: string; badgeClass: string }> = {
@@ -59,6 +60,7 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
   onToggleMaximize,
   onUpdateRect,
   onStartDragForTilingSnap,
+  onRestart,
 }) => {
   const meta = AGENT_META[pane.agent] || AGENT_META.custom;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -300,7 +302,12 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
 
       {/* Terminal Viewport */}
       <div className="flex-1 w-full h-full bg-[#0a0d14] relative overflow-hidden">
-        <TerminalPane sessionId={pane.sessionId} isActive={isActive} onFocus={onFocus} />
+        <TerminalPane
+          sessionId={pane.sessionId}
+          isActive={isActive}
+          onFocus={onFocus}
+          onRestart={onRestart}
+        />
       </div>
 
       {/* 8 Resizing Handles */}

@@ -37,6 +37,7 @@ interface TilingGridProps {
   onMovePane?: (sourcePaneId: string, targetPaneId: string, position: SnapPosition) => void;
   onToggleFloat?: (paneId: string) => void;
   onUpdateFloatingRect?: (paneId: string, rect: PaneRect) => void;
+  onRestartPane?: (paneId: string) => void;
   onOpenLauncher: () => void;
   onQuickLaunch: (agent: AgentType) => void;
   onOpenSkills: () => void;
@@ -54,6 +55,7 @@ interface SplitNodeRendererProps {
   onToggleMaximize: (paneId: string) => void;
   onToggleFloat?: (paneId: string) => void;
   onStartDrag?: (paneId: string, e: React.PointerEvent) => void;
+  onRestartPane?: (paneId: string) => void;
 }
 
 const SplitNodeRenderer: React.FC<SplitNodeRendererProps> = ({
@@ -68,6 +70,7 @@ const SplitNodeRenderer: React.FC<SplitNodeRendererProps> = ({
   onToggleMaximize,
   onToggleFloat,
   onStartDrag,
+  onRestartPane,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -86,6 +89,7 @@ const SplitNodeRenderer: React.FC<SplitNodeRendererProps> = ({
           onToggleMaximize={() => onToggleMaximize(pane.id)}
           onToggleFloat={onToggleFloat ? () => onToggleFloat(pane.id) : undefined}
           onStartDrag={onStartDrag}
+          onRestart={onRestartPane ? () => onRestartPane(pane.id) : undefined}
         />
       </div>
     );
@@ -144,6 +148,7 @@ const SplitNodeRenderer: React.FC<SplitNodeRendererProps> = ({
           onToggleMaximize={onToggleMaximize}
           onToggleFloat={onToggleFloat}
           onStartDrag={onStartDrag}
+          onRestartPane={onRestartPane}
         />
       </div>
 
@@ -180,6 +185,7 @@ const SplitNodeRenderer: React.FC<SplitNodeRendererProps> = ({
           onToggleMaximize={onToggleMaximize}
           onToggleFloat={onToggleFloat}
           onStartDrag={onStartDrag}
+          onRestartPane={onRestartPane}
         />
       </div>
     </div>
@@ -207,6 +213,7 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
   onMovePane,
   onToggleFloat,
   onUpdateFloatingRect,
+  onRestartPane,
   onOpenLauncher,
   onQuickLaunch,
   onOpenSkills,
@@ -232,6 +239,7 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
           onSplit={onSplitPane}
           onToggleMaximize={() => onToggleMaximize(pane.id)}
           onToggleFloat={onToggleFloat ? () => onToggleFloat(pane.id) : undefined}
+          onRestart={onRestartPane ? () => onRestartPane(pane.id) : undefined}
         />
       </div>
     );
@@ -597,6 +605,7 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
           onToggleMaximize={onToggleMaximize}
           onToggleFloat={onToggleFloat}
           onStartDrag={handleStartDrag}
+          onRestartPane={onRestartPane}
         />
       )}
 
@@ -612,6 +621,7 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
           onToggleMaximize={() => onToggleMaximize(pane.id)}
           onUpdateRect={(r) => onUpdateFloatingRect && onUpdateFloatingRect(pane.id, r)}
           onStartDragForTilingSnap={(e) => handleStartDrag(pane.id, e)}
+          onRestart={onRestartPane ? () => onRestartPane(pane.id) : undefined}
         />
       ))}
 

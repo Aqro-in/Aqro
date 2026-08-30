@@ -320,6 +320,44 @@ export class GitManager {
     await this.runGit(repoRoot, ['checkout', branch]);
     return true;
   }
+
+  public async push(cwd: string): Promise<string> {
+    const repoRoot = await this.getRepoRoot(cwd);
+    if (!repoRoot) throw new Error('Not a git repository');
+    return await this.runGit(repoRoot, ['push']);
+  }
+
+  public async pull(cwd: string): Promise<string> {
+    const repoRoot = await this.getRepoRoot(cwd);
+    if (!repoRoot) throw new Error('Not a git repository');
+    return await this.runGit(repoRoot, ['pull']);
+  }
+
+  public async stash(cwd: string, message?: string): Promise<string> {
+    const repoRoot = await this.getRepoRoot(cwd);
+    if (!repoRoot) throw new Error('Not a git repository');
+    const args = ['stash', 'push'];
+    if (message) {
+      args.push('-m', `"${message.replace(/"/g, '\\"')}"`);
+    }
+    return await this.runGit(repoRoot, args);
+  }
+
+  public async stashPop(cwd: string): Promise<string> {
+    const repoRoot = await this.getRepoRoot(cwd);
+    if (!repoRoot) throw new Error('Not a git repository');
+    return await this.runGit(repoRoot, ['stash', 'pop']);
+  }
+
+  public async getCommitDiff(cwd: string, hash: string): Promise<string> {
+    const repoRoot = await this.getRepoRoot(cwd);
+    if (!repoRoot) return '';
+    try {
+      return await this.runGit(repoRoot, ['show', '--stat', '-p', hash]);
+    } catch (e: any) {
+      return `Error getting commit diff: ${e.message}`;
+    }
+  }
 }
 
 export const gitManager = new GitManager();

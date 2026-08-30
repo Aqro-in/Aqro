@@ -47,12 +47,26 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 - **Maximize & Restore**: `Alt + M` to maximize pane; `Alt + W` to close.
 - **Multi-Workspace Switcher**: `Alt + 1 .. 9` to switch tabs instantly.
 
-### 3. Multi-Account Profiles for Antigravity CLI
+### 3. In-Terminal Search & Terminal Superpowers
+- **In-Terminal Find Bar (`Ctrl+F`)**: Real-time regex, case sensitivity, and whole word search with match navigation (`Enter` / `Shift+Enter`), highlighted occurrences, and match counter.
+- **Font Zoom & Clear Buffer**: 1-click zoom in/out font scaling and buffer clear shortcuts.
+- **Process Crash / Exit Recovery**: Interactive banner with 1-click `↺ Restart Session` to re-spawn terminated agent processes seamlessly without losing layout placement.
+
+### 4. Multi-Cast Broadcast Command Mode (`Ctrl+Shift+B`)
+- Send shell commands, builds, test runners, or agent prompts simultaneously to all panes or selected subsets of agent sessions in real-time.
+- Quick suggestion chips (`git status`, `npm test`, `clear`, etc.) and agent type batch selectors (All AGY, All Claude, All OpenCode, All Hermes).
+
+### 5. Shared Inter-Agent Context Scratchpad & Prompt Vault (`Alt+C`)
+- Fast persistent markdown scratchpad synchronized across windows (`~/.aqro/scratchpad.md`).
+- Prompt Vault featuring standardized templates (Root-Cause Bug Diagnosis, OWASP & Security Audit, Performance Optimization, TDD Suite, Clean Architecture Refactor).
+- 1-Click "Send to Active Terminal" and "Copy to Clipboard".
+
+### 6. Multi-Account Profiles for Antigravity CLI
 - Isolated profiles stored under `~/.aqro/profiles/antigravity/<alias>/`.
 - Each pane displays an account badge (e.g. `[default]`, `[work]`, `[personal]`).
 - Settings & Profiles manager (`Alt+P`) allows adding new profiles, configuring custom environment variables, deleting profiles, and one-click re-authentication in an isolated terminal pane.
 
-### 4. 1-Click Skill Library & Open-Source Hub (`~/.aqro/skills/`)
+### 7. 1-Click Skill Library & Open-Source Hub (`~/.aqro/skills/`)
 - **1-Click Skill Marketplace**: Browse a curated registry of 25+ production-grade skills across **Anthropic / Claude Code**, **Google Antigravity / Gemini**, and **Open-Source Community** ecosystems.
 - **1-Click Installation**: Install any skill directly into `~/.aqro/skills/<name>/SKILL.md` with instant status feedback and WebSocket synchronization across all panes.
 - **GitHub & Remote URL Importer**: Paste any public GitHub Markdown link, Gist, or raw URL to automatically parse frontmatter and install custom skills in 1-click.
@@ -61,11 +75,11 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 - **Built-in Skill Creator & Editor**: Full Markdown editor with live frontmatter parsing, trigger condition tags, and validation.
 - **New Project Scaffolder**: 1-click project directory creation with Git initialization and pre-installed skills.
 
-### 5. VS Code-Style Git Source Control Panel
+### 8. VS Code-Style Git Source Control Panel
 - Auto-refreshing Source Control panel (`Alt+G`) powered by filesystem watchers.
-- Visual commit history log with short hashes, relative dates, and author metadata.
-- Staged Changes, Unstaged Changes, and Untracked files lists.
-- Interactive Diff Viewer modal with syntax highlighting.
+- Git Push & Pull remote synchronization buttons with ahead/behind indicators (`↑X ↓Y`).
+- Stash (`git stash`) and Pop Stash (`git stash pop`) actions.
+- Interactive Commit History Diff Viewer: click any commit in the log to inspect full unified patch diffs.
 - Per-file or bulk stage (`+`), unstage (`-`), discard (`↺`), branch switcher, and commit input with `Ctrl+Enter` support.
 
 ---
@@ -77,7 +91,12 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 | `Drag Header` | Drag to move & snap into place (edges, halves, swap) |
 | `Alt + Shift + ← / →` | Move / Swap active window left or right |
 | `Alt + Shift + ↑ / ↓` | Move / Swap active window up or down |
+| `Alt + E` | Equalize all pane splits to 50/50 ratio |
+| `Alt + R` | Rotate split layout direction (Horizontal <-> Vertical) |
 | `Alt + F` | Toggle Floating / Detached Window mode |
+| `Ctrl + F` | Find / search text inside active terminal pane |
+| `Ctrl + Shift + B` | Multi-Cast Broadcast command input to all panes |
+| `Alt + C` | Toggle Shared Scratchpad & Prompt Vault |
 | `Alt + N` | Open Agent Session Launcher |
 | `Alt + Shift + H` | Split active pane horizontally (right) |
 | `Alt + Shift + V` | Split active pane vertically (down) |
@@ -85,10 +104,11 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 | `Alt + M` | Toggle Maximize / Restore active pane |
 | `Alt + W` | Close active pane |
 | `Alt + 1 .. 9` | Switch to Workspace 1 through 9 |
+| `Double Click Tab` | Inline rename workspace tab |
 | `Alt + G` | Toggle Git Source Control Panel |
 | `Alt + S` | Open Shared Skill Library & Scaffolder |
 | `Alt + P` | Open Multi-Account Profile Manager |
-| `Ctrl + Shift + P` or `F1` or `Ctrl + K` | Open Command Palette |
+| `Ctrl + Shift + P` / `Ctrl + K` / `F1` | Open Command Palette |
 | `?` or `Ctrl + /` | Open Keyboard Shortcuts Cheat Sheet |
 
 ---
@@ -97,8 +117,7 @@ During Phase 0 discovery, the installed Antigravity CLI was thoroughly inspected
 
 ### 1. Launch Native Desktop App (.exe)
 You can directly run the compiled standalone Windows desktop executable:
-- **Standalone `.exe`**: [release/Aqro.exe](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/release/Aqro.exe) (or `release/Aqro Setup 1.1.0.exe` / `release/Aqro 1.1.0.exe`)
-- **Unpacked Folder**: [release/win-unpacked/Aqro.exe](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/release/win-unpacked/Aqro.exe)
+- **Standalone `.exe`**: [release/Aqro.exe](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/release/Aqro.exe)
 - **1-Click Quick Launcher**: Double-click [launch-aqro.bat](file:///C:/Users/nambu/OneDrive/Desktop/Projects/aqro/launch-aqro.bat) in the project root.
 
 ### 2. Desktop Development Mode (Live Reload)
@@ -117,6 +136,4 @@ npm run build:exe
 ```bash
 # Run in browser mode on http://localhost:5173
 npm run dev:web
-```
-
-"# Aqro" 
+``` 
