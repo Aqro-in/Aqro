@@ -164,7 +164,7 @@ const SplitNodeRenderer: React.FC<SplitNodeRendererProps> = ({
         <div
           className={`transition-colors duration-100 ${
             isHorizontal ? 'w-px h-full' : 'h-px w-full'
-          } bg-border-subtle group-hover:bg-accent-cyan group-active:bg-accent-cyan`}
+          } bg-border-subtle group-hover:bg-accent-primary group-active:bg-accent-primary`}
         />
       </div>
 
@@ -465,7 +465,7 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
     return (
       <div className="w-full h-full flex flex-col items-center justify-center p-6 bg-bg-base select-none">
         <div className="max-w-lg w-full flex flex-col items-center text-center">
-          <div className="w-10 h-10 rounded-lg bg-bg-card border border-border-muted flex items-center justify-center text-accent-cyan mb-4 shadow-sm">
+          <div className="w-10 h-10 rounded-lg bg-bg-card border border-border-muted flex items-center justify-center text-accent-primary mb-4 shadow-sm">
             <Terminal className="w-5 h-5" />
           </div>
 
@@ -480,15 +480,15 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
           <div className="grid grid-cols-2 gap-2 w-full mb-4">
             <button
               onClick={() => onQuickLaunch('agy')}
-              className="flex items-start gap-2.5 p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-accent-cyan/40 hover:bg-bg-hover text-left transition-all group"
+              className="flex items-start gap-2.5 p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-accent-primary/40 hover:bg-bg-hover text-left transition-all group"
             >
-              <div className="p-1.5 rounded bg-accent-cyan/10 text-accent-cyan border border-accent-cyan/20">
+              <div className="p-1.5 rounded bg-accent-primary/10 text-accent-primary border border-accent-primary/20">
                 <Sparkles className="w-3.5 h-3.5" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-fg-primary font-mono flex items-center gap-1">
                   Antigravity
-                  <span className="text-[9px] text-accent-cyan">agy</span>
+                  <span className="text-[9px] text-accent-primary">agy</span>
                 </div>
                 <div className="text-[11px] text-fg-muted truncate">Google Pair-Programmer</div>
               </div>
@@ -512,15 +512,15 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
 
             <button
               onClick={() => onQuickLaunch('opencode')}
-              className="flex items-start gap-2.5 p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-accent-violet/40 hover:bg-bg-hover text-left transition-all group"
+              className="flex items-start gap-2.5 p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-accent-secondary/40 hover:bg-bg-hover text-left transition-all group"
             >
-              <div className="p-1.5 rounded bg-accent-violet/10 text-accent-violet border border-accent-violet/20">
+              <div className="p-1.5 rounded bg-accent-secondary/10 text-accent-secondary border border-accent-secondary/20">
                 <Terminal className="w-3.5 h-3.5" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-fg-primary font-mono flex items-center gap-1">
                   OpenCode
-                  <span className="text-[9px] text-accent-violet">opencode</span>
+                  <span className="text-[9px] text-accent-secondary">opencode</span>
                 </div>
                 <div className="text-[11px] text-fg-muted truncate">Open-Source Assistant</div>
               </div>
@@ -528,15 +528,15 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
 
             <button
               onClick={() => onQuickLaunch('hermes')}
-              className="flex items-start gap-2.5 p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-accent-emerald/40 hover:bg-bg-hover text-left transition-all group"
+              className="flex items-start gap-2.5 p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-accent-success/40 hover:bg-bg-hover text-left transition-all group"
             >
-              <div className="p-1.5 rounded bg-accent-emerald/10 text-accent-emerald border border-accent-emerald/20">
+              <div className="p-1.5 rounded bg-accent-success/10 text-accent-success border border-accent-success/20">
                 <Terminal className="w-3.5 h-3.5" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-fg-primary font-mono flex items-center gap-1">
                   Hermes
-                  <span className="text-[9px] text-accent-emerald">hermes</span>
+                  <span className="text-[9px] text-accent-success">hermes</span>
                 </div>
                 <div className="text-[11px] text-fg-muted truncate">Autonomous Agent</div>
               </div>
@@ -547,7 +547,7 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
           <div className="flex items-center gap-2 text-xs">
             <button
               onClick={() => onOpenLauncher()}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent-cyan/15 hover:bg-accent-cyan/25 border border-accent-cyan/30 text-accent-cyan text-xs font-mono font-medium transition-all"
+              className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent-primary/15 hover:bg-accent-primary/25 border border-accent-primary/30 text-accent-primary text-xs font-mono font-medium transition-all"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Custom Session... (Alt+N)</span>
@@ -571,16 +571,16 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
     switch (pos) {
       case 'left':
       case 'workspace-left':
-        return <ArrowLeft className="w-4 h-4 text-accent-cyan" />;
+        return <ArrowLeft className="w-4 h-4 text-accent-primary" />;
       case 'right':
       case 'workspace-right':
-        return <ArrowRight className="w-4 h-4 text-accent-cyan" />;
+        return <ArrowRight className="w-4 h-4 text-accent-primary" />;
       case 'top':
       case 'workspace-top':
-        return <ArrowUp className="w-4 h-4 text-accent-cyan" />;
+        return <ArrowUp className="w-4 h-4 text-accent-primary" />;
       case 'bottom':
       case 'workspace-bottom':
-        return <ArrowDown className="w-4 h-4 text-accent-cyan" />;
+        return <ArrowDown className="w-4 h-4 text-accent-primary" />;
       case 'swap':
         return <ArrowLeftRight className="w-4 h-4 text-accent-amber" />;
     }
@@ -634,9 +634,9 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
             width: `${snapTarget.rect.width}px`,
             height: `${snapTarget.rect.height}px`,
           }}
-          className="pointer-events-none absolute z-40 rounded-lg border-2 border-accent-cyan bg-gradient-to-br from-accent-cyan/20 to-accent-cyan/5 backdrop-blur-[2px] shadow-[0_0_30px_rgba(0,245,212,0.3)] transition-all duration-100 ease-out flex items-center justify-center animate-pulse"
+          className="pointer-events-none absolute z-40 rounded-lg border-2 border-accent-primary bg-gradient-to-br from-accent-primary/20 to-accent-primary/5 backdrop-blur-[2px] shadow-[0_0_30px_rgba(212,175,55,0.3)] transition-all duration-100 ease-out flex items-center justify-center animate-pulse"
         >
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#0a0d14]/90 border border-accent-cyan/50 text-accent-cyan text-xs font-mono font-bold shadow-xl">
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#0a0d14]/90 border border-accent-primary/50 text-accent-primary text-xs font-mono font-bold shadow-xl">
             {getSnapIcon(snapTarget.position)}
             <span>{snapTarget.label}</span>
           </div>
@@ -649,10 +649,10 @@ export const TilingGrid: React.FC<TilingGridProps> = ({
           style={{
             transform: `translate3d(${activeDrag.currentX + 16}px, ${activeDrag.currentY + 16}px, 0)`,
           }}
-          className="fixed top-0 left-0 pointer-events-none z-50 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#0c0f18]/95 border border-accent-cyan/60 text-fg-primary text-xs font-mono shadow-[0_12px_30px_rgba(0,0,0,0.8)] backdrop-blur-md rotate-2 transition-transform"
+          className="fixed top-0 left-0 pointer-events-none z-50 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#0c0f18]/95 border border-accent-primary/60 text-fg-primary text-xs font-mono shadow-[0_12px_30px_rgba(0,0,0,0.8)] backdrop-blur-md rotate-2 transition-transform"
         >
-          <Move className="w-3.5 h-3.5 text-accent-cyan animate-bounce" />
-          <span className="font-bold text-accent-cyan uppercase">{draggedPane.agent}</span>
+          <Move className="w-3.5 h-3.5 text-accent-primary animate-bounce" />
+          <span className="font-bold text-accent-primary uppercase">{draggedPane.agent}</span>
           <span className="text-fg-muted truncate max-w-[150px]">
             {draggedPane.cwd ? draggedPane.cwd.split(/[\\/]/).filter(Boolean).pop() : 'session'}
           </span>

@@ -4,7 +4,7 @@ import { WorkspaceBar } from './components/WorkspaceBar';
 import { ProjectSidebar } from './components/ProjectSidebar';
 import { TilingGrid } from './components/TilingGrid';
 import { SessionLauncherModal } from './components/SessionLauncherModal';
-import { NewProjectModal } from './components/NewProjectModal';
+import { ProjectWizard } from './components/wizard/ProjectWizard';
 import { ProfilesModal } from './components/ProfilesModal';
 import { SkillLibraryModal } from './components/SkillLibraryModal';
 import { GitPanel } from './components/GitPanel';
@@ -24,7 +24,7 @@ import {
   selectNativeDirectory,
 } from './services/api';
 import { wsClient } from './services/websocket';
-import { GitStatus, Profile, AgentType, Project } from './types';
+import { GitStatus, Profile, AgentType, Project, NewProjectWizardState } from './types';
 
 export const App: React.FC = () => {
   const {
@@ -343,14 +343,31 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleProjectCreated = (projectPath: string, defaultAgent: AgentType, projectName: string) => {
-    registerProject({ path: projectPath, name: projectName, defaultAgent }).then(loadProjects).catch(() => {});
-    createNewWorkspace(projectName);
-    spawnNewPane({
-      agent: defaultAgent,
-      cwd: projectPath,
-      splitDirection: 'horizontal',
-    });
+  const handleProjectCreated = (projectPath: string, wizardConfig: NewProjectWizardState) => {
+    registerProject({
+      path: projectPath,
+      name: wizardConfig.name,
+      defaultAgent: Object.entries(wizardConfig.agentWindows)
+        .filter(([, count]) => count > 0)
+        .map(([agent]) => agent as AgentType)[0] || 'agy',
+    }).then(loadProjects).catch(() => {});
+
+    createNewWorkspace(wizardConfig.name);
+
+    // Spawn panes for each agent type based on configured window counts
+    let isFirst = true;
+    const agentEntries = Object.entries(wizardConfig.agentWindows) as [AgentType, number][];
+    for (const [agent, count] of agentEntries) {
+      for (let i = 0; i < count; i++) {
+        spawnNewPane({
+          agent,
+          cwd: projectPath,
+          splitDirection: isFirst ? 'horizontal' : 'vertical',
+        });
+        isFirst = false;
+      }
+    }
+
     fetchGitStatus(projectPath).then(setGitStatus).catch(() => {});
   };
 
@@ -396,7 +413,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#07090e] text-slate-100 overflow-hidden font-mono select-none">
+    <div className="h-screen w-screen flex flex-col bg-bg-base text-fg-primary overflow-hidden font-mono select-none">
       {/* Top Application Header */}
       <Header
         gitStatus={gitStatus}
@@ -507,8 +524,8 @@ export const App: React.FC = () => {
         onBroadcast={broadcastInput}
       />
 
-      {/* Interactive Modals */}
-      <NewProjectModal
+      {/* Multi-Step Project Creation Wizard */}
+      <ProjectWizard
         isOpen={isNewProjectOpen}
         onClose={() => setIsNewProjectOpen(false)}
         defaultTargetDir={activeCwd}

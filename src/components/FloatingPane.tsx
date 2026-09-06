@@ -27,7 +27,7 @@ interface FloatingPaneProps {
 const AGENT_META: Record<string, { label: string; badgeClass: string }> = {
   agy: {
     label: 'AGY',
-    badgeClass: 'bg-accent-cyan/10 text-accent-cyan border-accent-cyan/30',
+    badgeClass: 'bg-accent-primary/10 text-accent-primary border-accent-primary/30',
   },
   claude: {
     label: 'CLAUDE',
@@ -35,11 +35,11 @@ const AGENT_META: Record<string, { label: string; badgeClass: string }> = {
   },
   opencode: {
     label: 'OPENCODE',
-    badgeClass: 'bg-accent-violet/10 text-accent-violet border-accent-violet/30',
+    badgeClass: 'bg-accent-secondary/10 text-accent-secondary border-accent-secondary/30',
   },
   hermes: {
     label: 'HERMES',
-    badgeClass: 'bg-accent-emerald/10 text-accent-emerald border-accent-emerald/30',
+    badgeClass: 'bg-accent-success/10 text-accent-success border-accent-success/30',
   },
   custom: {
     label: 'SHELL',
@@ -219,7 +219,7 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
       }}
       className={`absolute top-0 left-0 flex flex-col rounded-lg overflow-hidden shadow-2xl transition-shadow select-none ${
         isActive
-          ? 'ring-2 ring-accent-cyan shadow-[0_12px_40px_rgba(0,245,212,0.18)] bg-[#0c0e16]'
+          ? 'ring-2 ring-accent-primary shadow-[0_12px_40px_rgba(212,175,55,0.18)] bg-[#0c0e16]'
           : 'ring-1 ring-border-muted shadow-[0_8px_30px_rgba(0,0,0,0.6)] opacity-95 bg-[#090b12]'
       }`}
     >
@@ -228,13 +228,13 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
         onPointerDown={handleHeaderPointerDown}
         className={`flex items-center justify-between px-3 h-8 cursor-grab active:cursor-grabbing border-b transition-colors ${
           isActive
-            ? 'bg-bg-surface border-accent-cyan/40 text-fg-primary'
+            ? 'bg-bg-surface border-accent-primary/40 text-fg-primary'
             : 'bg-bg-card border-border-subtle text-fg-muted'
         }`}
       >
         {/* Left: Move Grip, Agent Badge, Profile, Path */}
         <div className="flex items-center gap-2 min-w-0 pointer-events-none">
-          <GripHorizontal className="w-3.5 h-3.5 text-accent-cyan opacity-80" />
+          <GripHorizontal className="w-3.5 h-3.5 text-accent-primary opacity-80" />
 
           <div
             className={`flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-mono font-bold tracking-wider border ${meta.badgeClass}`}
@@ -244,7 +244,7 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
           </div>
 
           {pane.profileAlias && (
-            <div className="flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-mono bg-accent-violet/10 text-accent-violet border border-accent-violet/30">
+            <div className="flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-mono bg-accent-secondary/10 text-accent-secondary border border-accent-secondary/30">
               <ShieldCheck className="w-2.5 h-2.5" />
               <span>{pane.profileAlias}</span>
             </div>
@@ -267,7 +267,7 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
               onDock();
             }}
             title="Snap / Dock back into Tiling Layout (Alt+F)"
-            className="p-1 hover:bg-accent-cyan/15 hover:text-accent-cyan rounded text-fg-dim transition-colors"
+            className="p-1 hover:bg-accent-primary/15 hover:text-accent-primary rounded text-fg-dim transition-colors"
           >
             <Layout className="w-3 h-3" />
           </button>
@@ -278,10 +278,10 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
               onToggleMaximize();
             }}
             title={pane.isMaximized ? 'Restore Window (Alt+M)' : 'Maximize Window (Alt+M)'}
-            className="p-1 hover:bg-bg-hover hover:text-accent-cyan rounded text-fg-dim transition-colors"
+            className="p-1 hover:bg-bg-hover hover:text-accent-primary rounded text-fg-dim transition-colors"
           >
             {pane.isMaximized ? (
-              <Minimize2 className="w-3 h-3 text-accent-cyan" />
+              <Minimize2 className="w-3 h-3 text-accent-primary" />
             ) : (
               <Maximize2 className="w-3 h-3" />
             )}
@@ -293,7 +293,7 @@ export const FloatingPane: React.FC<FloatingPaneProps> = ({
               onClose();
             }}
             title="Close Window (Alt+W)"
-            className="p-1 hover:bg-accent-rose/20 hover:text-accent-rose rounded text-fg-dim transition-colors ml-0.5"
+            className="p-1 hover:bg-accent-error/20 hover:text-accent-error rounded text-fg-dim transition-colors ml-0.5"
           >
             <X className="w-3 h-3" />
           </button>

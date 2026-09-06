@@ -52,13 +52,13 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   const getAgentBadge = (agent?: AgentType) => {
     switch (agent) {
       case 'agy':
-        return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-cyan/15 text-accent-cyan border border-accent-cyan/30">AGY</span>;
+        return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-primary/15 text-accent-primary border border-accent-primary/30">AGY</span>;
       case 'claude':
         return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-amber/15 text-accent-amber border border-accent-amber/30">CLAUDE</span>;
       case 'opencode':
-        return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-violet/15 text-accent-violet border border-accent-violet/30">OPEN</span>;
+        return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-secondary/15 text-accent-secondary border border-accent-secondary/30">OPEN</span>;
       case 'hermes':
-        return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-emerald/15 text-accent-emerald border border-accent-emerald/30">HERMES</span>;
+        return <span className="text-[9px] font-mono font-bold px-1 rounded bg-accent-success/15 text-accent-success border border-accent-success/30">HERMES</span>;
       default:
         return <span className="text-[9px] font-mono font-bold px-1 rounded bg-bg-surface text-fg-muted border border-border-subtle">SHELL</span>;
     }
@@ -90,14 +90,14 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 onClick={() => onSelectProject(proj)}
                 className={`relative group w-9 h-9 rounded-lg flex items-center justify-center text-xs font-mono font-bold transition-all ${
                   isActive
-                    ? 'bg-accent-cyan/20 border border-accent-cyan text-accent-cyan shadow-sm'
+                    ? 'bg-accent-primary/20 border border-accent-primary text-accent-primary shadow-sm'
                     : 'bg-bg-card border border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary hover:bg-bg-hover'
                 }`}
                 title={`${proj.name}\n${proj.path}`}
               >
                 {/* Active Indicator Bar */}
                 {isActive && (
-                  <div className="absolute -left-1 w-1 h-5 rounded-r bg-accent-cyan" />
+                  <div className="absolute -left-1 w-1 h-5 rounded-r bg-accent-primary" />
                 )}
                 <span>{initial}</span>
               </button>
@@ -111,7 +111,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         <div className="flex flex-col gap-1">
           <button
             onClick={onOpenNewProject}
-            className="w-8 h-8 rounded-lg flex items-center justify-center bg-accent-cyan/10 hover:bg-accent-cyan/20 border border-accent-cyan/30 text-accent-cyan transition-colors"
+            className="w-8 h-8 rounded-lg flex items-center justify-center bg-accent-primary/10 hover:bg-accent-primary/20 border border-accent-primary/30 text-accent-primary transition-colors"
             title="Create New Project in New Dir (Alt+O)"
           >
             <FolderPlus className="w-3.5 h-3.5" />
@@ -134,7 +134,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between px-3 h-10 border-b border-border-subtle bg-bg-card">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Layers className="w-3.5 h-3.5 text-accent-cyan flex-shrink-0" />
+          <Layers className="w-3.5 h-3.5 text-accent-primary flex-shrink-0" />
           <span className="text-xs font-mono font-semibold text-fg-primary truncate">
             Projects
           </span>
@@ -146,7 +146,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         <div className="flex items-center gap-0.5">
           <button
             onClick={onOpenNewProject}
-            className="p-1 rounded text-fg-muted hover:text-accent-cyan hover:bg-bg-hover transition-colors"
+            className="p-1 rounded text-fg-muted hover:text-accent-primary hover:bg-bg-hover transition-colors"
             title="New Project in New Dir (Alt+O)"
           >
             <FolderPlus className="w-3.5 h-3.5" />
@@ -201,17 +201,17 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 onClick={() => onSelectProject(proj)}
                 className={`group relative flex items-start gap-2.5 p-2 rounded-lg cursor-pointer border transition-all ${
                   isActive
-                    ? 'bg-bg-card border-accent-cyan/60 text-fg-primary shadow-sm'
+                    ? 'bg-bg-card border-accent-primary/60 text-fg-primary shadow-sm'
                     : 'bg-transparent border-transparent hover:bg-bg-card/70 hover:border-border-subtle text-fg-secondary hover:text-fg-primary'
                 }`}
               >
                 {/* Active Indicator Bar */}
                 {isActive && (
-                  <div className="absolute left-0 top-2 bottom-2 w-0.5 rounded bg-accent-cyan" />
+                  <div className="absolute left-0 top-2 bottom-2 w-0.5 rounded bg-accent-primary" />
                 )}
 
                 <div className={`p-1.5 rounded-md mt-0.5 flex-shrink-0 ${
-                  isActive ? 'bg-accent-cyan/15 text-accent-cyan' : 'bg-bg-card text-fg-muted group-hover:text-fg-secondary'
+                  isActive ? 'bg-accent-primary/15 text-accent-primary' : 'bg-bg-card text-fg-muted group-hover:text-fg-secondary'
                 }`}>
                   <Folder className="w-3.5 h-3.5" />
                 </div>
@@ -219,7 +219,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-1">
                     <span className={`text-xs font-mono font-medium truncate ${
-                      isActive ? 'text-accent-cyan font-bold' : 'text-fg-primary'
+                      isActive ? 'text-accent-primary font-bold' : 'text-fg-primary'
                     }`}>
                       {proj.name}
                     </span>
@@ -246,7 +246,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                   {projects.length > 1 && (
                     <button
                       onClick={() => onDeleteProject(proj.id)}
-                      className="p-1 rounded text-fg-dim hover:text-accent-rose hover:bg-bg-hover transition-colors"
+                      className="p-1 rounded text-fg-dim hover:text-accent-error hover:bg-bg-hover transition-colors"
                       title="Remove project from sidebar"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -263,7 +263,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       <div className="p-2 border-t border-border-subtle bg-bg-card space-y-1">
         <button
           onClick={onOpenNewProject}
-          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-accent-cyan/10 hover:bg-accent-cyan/20 border border-accent-cyan/30 text-accent-cyan text-xs font-mono font-medium transition-all"
+          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-accent-primary/10 hover:bg-accent-primary/20 border border-accent-primary/30 text-accent-primary text-xs font-mono font-medium transition-all"
         >
           <FolderPlus className="w-3.5 h-3.5" />
           <span>New Project (Alt+O)</span>

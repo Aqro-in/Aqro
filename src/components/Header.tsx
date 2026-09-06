@@ -90,7 +90,7 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Left: Branding & Current Project Selector */}
       <div className="flex items-center gap-2.5">
         <div className="flex items-center gap-2">
-          <div className="w-5 h-5 rounded-md bg-accent-cyan/10 border border-accent-cyan/30 flex items-center justify-center text-accent-cyan">
+          <div className="w-5 h-5 rounded-md bg-accent-primary/10 border border-accent-primary/30 flex items-center justify-center text-accent-primary">
             <Terminal className="w-3 h-3" />
           </div>
           <span className="font-mono font-bold tracking-wider text-fg-primary text-xs">
@@ -107,7 +107,7 @@ export const Header: React.FC<HeaderProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-bg-card border border-border-subtle hover:border-border-muted hover:bg-bg-hover text-fg-secondary hover:text-fg-primary text-[11px] font-mono transition-all max-w-[240px]"
             title={`Active Directory: ${activeCwd || 'None'}`}
           >
-            <Folder className="w-3.5 h-3.5 text-accent-cyan flex-shrink-0" />
+            <Folder className="w-3.5 h-3.5 text-accent-primary flex-shrink-0" />
             <span className="truncate">{folderName}</span>
             <ChevronDown className="w-3 h-3 text-fg-dim ml-0.5" />
           </button>
@@ -125,7 +125,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md hover:bg-bg-card text-left text-xs text-fg-primary transition-colors"
               >
-                <FolderPlus className="w-3.5 h-3.5 text-accent-cyan" />
+                <FolderPlus className="w-3.5 h-3.5 text-accent-primary" />
                 <div className="min-w-0">
                   <div className="font-medium">New Project in New Dir...</div>
                   <div className="text-[10px] text-fg-dim font-sans">Scaffold starter app</div>
@@ -161,7 +161,7 @@ export const Header: React.FC<HeaderProps> = ({
           className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-md bg-bg-card hover:bg-bg-hover border border-border-subtle text-fg-muted hover:text-fg-primary text-[11px] font-mono transition-colors"
           title="Create New Project in New Directory"
         >
-          <FolderPlus className="w-3 h-3 text-accent-cyan" />
+          <FolderPlus className="w-3 h-3 text-accent-primary" />
           <span>New Project</span>
         </button>
       </div>
@@ -185,7 +185,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* New Pane Launcher */}
         <button
           onClick={() => onOpenLauncher()}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-cyan/15 hover:bg-accent-cyan/25 border border-accent-cyan/30 hover:border-accent-cyan/50 text-accent-cyan text-[11px] font-mono font-medium transition-all"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-primary/15 hover:bg-accent-primary/25 border border-accent-primary/30 hover:border-accent-primary/50 text-accent-primary text-[11px] font-mono font-medium transition-all"
           title="New Agent Session (Alt+N)"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -200,12 +200,12 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={() => onToggleGit()}
           className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono transition-all ${
             isGitOpen
-              ? 'bg-accent-cyan/15 border-accent-cyan/40 text-accent-cyan'
+              ? 'bg-accent-primary/15 border-accent-primary/40 text-accent-primary'
               : 'bg-bg-card border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary'
           }`}
           title="Toggle Git Drawer (Alt+G)"
         >
-          <GitBranch className="w-3 h-3 text-accent-cyan" />
+          <GitBranch className="w-3 h-3 text-accent-primary" />
           <span>{branchName}</span>
           {(stagedCount > 0 || unstagedCount > 0) && (
             <span className="text-[10px] text-accent-amber font-mono font-bold ml-0.5">
@@ -217,7 +217,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Layout Equalize & Rotate Quick Actions */}
         <button
           onClick={() => onEqualizeSplits()}
-          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-cyan hover:border-border-muted transition-colors"
+          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-primary hover:border-border-muted transition-colors"
           title="Equalize Pane Splits (Alt+E)"
         >
           <Columns className="w-3.5 h-3.5" />
@@ -225,7 +225,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         <button
           onClick={() => onRotateLayout()}
-          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-cyan hover:border-border-muted transition-colors"
+          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-primary hover:border-border-muted transition-colors"
           title="Rotate Split Direction (Alt+R)"
         >
           <RotateCw className="w-3.5 h-3.5" />
@@ -234,7 +234,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Multi-Cast Broadcast Input Trigger */}
         <button
           onClick={() => onOpenBroadcast()}
-          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-cyan hover:border-border-muted transition-colors"
+          className="p-1.5 rounded-md bg-bg-card border border-border-subtle text-fg-secondary hover:text-accent-primary hover:border-border-muted transition-colors"
           title="Broadcast Input to Panes (Ctrl+Shift+B)"
         >
           <Radio className="w-3.5 h-3.5" />
@@ -245,12 +245,12 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={() => onToggleScratchpad()}
           className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono transition-all ${
             isScratchpadOpen
-              ? 'bg-accent-cyan/15 border-accent-cyan/40 text-accent-cyan font-semibold'
+              ? 'bg-accent-primary/15 border-accent-primary/40 text-accent-primary font-semibold'
               : 'bg-bg-card border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary'
           }`}
           title="Inter-Agent Scratchpad & Prompts (Alt+C)"
         >
-          <FileEdit className="w-3 h-3 text-accent-cyan" />
+          <FileEdit className="w-3 h-3 text-accent-primary" />
           <span>Scratchpad</span>
         </button>
 
@@ -259,12 +259,12 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={() => onToggleSkills()}
           className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono transition-all ${
             isSkillsOpen
-              ? 'bg-accent-emerald/15 border-accent-emerald/40 text-accent-emerald'
+              ? 'bg-accent-success/15 border-accent-success/40 text-accent-success'
               : 'bg-bg-card border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary'
           }`}
           title="Shared Skills Library (Alt+S)"
         >
-          <BookOpen className="w-3 h-3 text-accent-emerald" />
+          <BookOpen className="w-3 h-3 text-accent-success" />
           <span>Skills</span>
           {skillsCount > 0 && (
             <span className="px-1 rounded bg-bg-surface text-[10px] text-fg-muted font-mono">
@@ -278,12 +278,12 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={() => onToggleProfiles()}
           className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono transition-all ${
             isProfilesOpen
-              ? 'bg-accent-violet/15 border-accent-violet/40 text-accent-violet'
+              ? 'bg-accent-secondary/15 border-accent-secondary/40 text-accent-secondary'
               : 'bg-bg-card border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary'
           }`}
           title="Multi-Account Profiles (Alt+P)"
         >
-          <Users className="w-3 h-3 text-accent-violet" />
+          <Users className="w-3 h-3 text-accent-secondary" />
           <span>Profiles</span>
           {profilesCount > 0 && (
             <span className="px-1 rounded bg-bg-surface text-[10px] text-fg-muted font-mono">

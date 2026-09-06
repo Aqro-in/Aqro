@@ -40,7 +40,7 @@ const PROMPT_PRESETS: PromptPreset[] = [
     id: 'bug-diagnosis',
     title: 'Root-Cause Bug Diagnosis',
     category: 'Debugging',
-    icon: <HelpCircle className="w-3.5 h-3.5 text-accent-rose" />,
+    icon: <HelpCircle className="w-3.5 h-3.5 text-accent-error" />,
     content: `Diagnose and fix the bug in this codebase:
 1. Reproduce and identify the root cause with minimal reproduction steps.
 2. Check for race conditions, unhandled promise rejections, memory leaks, or type mismatches.
@@ -62,7 +62,7 @@ const PROMPT_PRESETS: PromptPreset[] = [
     id: 'performance-opt',
     title: 'Performance & Latency Optimization',
     category: 'Performance',
-    icon: <Zap className="w-3.5 h-3.5 text-accent-cyan" />,
+    icon: <Zap className="w-3.5 h-3.5 text-accent-primary" />,
     content: `Analyze and optimize performance for high throughput and low latency:
 1. Profile hotspots, excessive allocations, and N+1 query bottlenecks.
 2. Implement memoization, caching, or batched I/O pipelines.
@@ -73,7 +73,7 @@ const PROMPT_PRESETS: PromptPreset[] = [
     id: 'tdd-suite',
     title: 'TDD Unit & Integration Tests',
     category: 'Testing',
-    icon: <TestTube2 className="w-3.5 h-3.5 text-accent-emerald" />,
+    icon: <TestTube2 className="w-3.5 h-3.5 text-accent-success" />,
     content: `Implement robust unit and integration test coverage using TDD:
 1. Write failing test specifications covering happy paths and boundary edge cases.
 2. Implement clean minimal logic to pass all test cases.
@@ -84,7 +84,7 @@ const PROMPT_PRESETS: PromptPreset[] = [
     id: 'clean-refactor',
     title: 'Clean Architecture & SOLID Refactor',
     category: 'Architecture',
-    icon: <Layers className="w-3.5 h-3.5 text-accent-violet" />,
+    icon: <Layers className="w-3.5 h-3.5 text-accent-secondary" />,
     content: `Refactor this module adhering to SOLID and Clean Architecture principles:
 1. Deconstruct monolithic spaghetti code into single-responsibility modules.
 2. Decouple dependencies using interfaces and dependency injection.
@@ -182,7 +182,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between px-4 h-12 border-b border-border-subtle bg-[#080a10]">
         <div className="flex items-center gap-2">
-          <div className="p-1 rounded bg-accent-cyan/15 border border-accent-cyan/30 text-accent-cyan">
+          <div className="p-1 rounded bg-accent-primary/15 border border-accent-primary/30 text-accent-primary">
             <FileEdit className="w-3.5 h-3.5" />
           </div>
           <div>
@@ -197,7 +197,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
 
         <div className="flex items-center gap-1">
           {saveIndicator && (
-            <span className="text-[10px] font-mono text-accent-emerald flex items-center gap-1 mr-1">
+            <span className="text-[10px] font-mono text-accent-success flex items-center gap-1 mr-1">
               <Check className="w-3 h-3" /> Saved
             </span>
           )}
@@ -217,7 +217,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
           onClick={() => setActiveTab('editor')}
           className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all ${
             activeTab === 'editor'
-              ? 'bg-accent-cyan text-[#07090e] font-bold shadow-sm'
+              ? 'bg-accent-primary text-bg-base font-bold shadow-sm'
               : 'text-fg-secondary hover:text-fg-primary hover:bg-bg-hover'
           }`}
         >
@@ -229,13 +229,13 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
           onClick={() => setActiveTab('presets')}
           className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all ${
             activeTab === 'presets'
-              ? 'bg-accent-violet text-white font-bold shadow-sm'
+              ? 'bg-accent-secondary text-white font-bold shadow-sm'
               : 'text-fg-secondary hover:text-fg-primary hover:bg-bg-hover'
           }`}
         >
           <Sparkles className="w-3 h-3" />
           <span>Prompt Vault</span>
-          <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-[#07090e]/30">
+          <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-bg-base/30">
             {PROMPT_PRESETS.length}
           </span>
         </button>
@@ -248,7 +248,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="Type notes, prompt snippets, code diffs, or instructions to share between active agent panes..."
-            className="flex-1 w-full p-3 bg-[#08090f] border border-border-subtle rounded-lg text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-cyan resize-none leading-relaxed select-text"
+            className="flex-1 w-full p-3 bg-[#08090f] border border-border-subtle rounded-lg text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-primary resize-none leading-relaxed select-text"
           />
 
           {/* Quick Actions Bar */}
@@ -260,7 +260,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#141824] hover:bg-bg-hover border border-border-subtle text-fg-secondary hover:text-fg-primary text-xs font-mono transition-all disabled:opacity-40"
                 title="Copy content to clipboard"
               >
-                {copied ? <Check className="w-3 h-3 text-accent-emerald" /> : <Copy className="w-3 h-3" />}
+                {copied ? <Check className="w-3 h-3 text-accent-success" /> : <Copy className="w-3 h-3" />}
                 <span>{copied ? 'Copied!' : 'Copy'}</span>
               </button>
 
@@ -271,7 +271,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
                   }
                 }}
                 disabled={!content.trim()}
-                className="p-1.5 rounded-md bg-[#141824] hover:bg-accent-rose/20 text-fg-dim hover:text-accent-rose border border-border-subtle transition-all disabled:opacity-40"
+                className="p-1.5 rounded-md bg-[#141824] hover:bg-accent-error/20 text-fg-dim hover:text-accent-error border border-border-subtle transition-all disabled:opacity-40"
                 title="Clear scratchpad"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -282,7 +282,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
             <button
               onClick={handleSendToActiveTerminal}
               disabled={!content.trim() || !activeSessionId}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent-cyan hover:bg-accent-cyan/90 text-[#07090e] text-xs font-mono font-bold transition-all shadow-sm active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent-primary hover:bg-accent-primary/90 text-bg-base text-xs font-mono font-bold transition-all shadow-sm active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
               title={activeSessionId ? 'Inject scratchpad text into focused agent terminal' : 'No active terminal pane focused'}
             >
               <Send className="w-3 h-3" />
@@ -325,7 +325,7 @@ export const ScratchpadDrawer: React.FC<ScratchpadDrawerProps> = ({
                     onClose();
                   }}
                   disabled={!activeSessionId}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-accent-cyan/15 hover:bg-accent-cyan/25 border border-accent-cyan/40 text-accent-cyan text-[11px] font-mono font-medium transition-all disabled:opacity-40"
+                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-accent-primary/15 hover:bg-accent-primary/25 border border-accent-primary/40 text-accent-primary text-[11px] font-mono font-medium transition-all disabled:opacity-40"
                 >
                   <Send className="w-3 h-3" />
                   <span>Send</span>

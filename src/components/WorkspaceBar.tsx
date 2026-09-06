@@ -74,7 +74,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
                     if (e.key === 'Enter') handleFinishRename();
                     if (e.key === 'Escape') setEditingWsId(null);
                   }}
-                  className="px-1 py-0 bg-bg-card border border-accent-cyan rounded text-[11px] font-mono text-fg-primary focus:outline-none w-24"
+                  className="px-1 py-0 bg-bg-card border border-accent-primary rounded text-[11px] font-mono text-fg-primary focus:outline-none w-24"
                 />
               ) : (
                 <span
@@ -89,7 +89,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
                 <span
                   className={`px-1 py-0.2 rounded text-[9px] font-bold ${
                     isActive
-                      ? 'bg-accent-cyan/20 text-accent-cyan'
+                      ? 'bg-accent-primary/20 text-accent-primary'
                       : 'bg-bg-card text-fg-dim'
                   }`}
                 >
@@ -109,7 +109,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
                     e.stopPropagation();
                     onDeleteWorkspace(ws.id);
                   }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-accent-rose rounded transition-opacity"
+                  className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-accent-error rounded transition-opacity"
                   title="Close Workspace"
                 >
                   <X className="w-2.5 h-2.5" />
@@ -117,7 +117,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
               )}
 
               {isActive && (
-                <div className="absolute bottom-0 left-1 right-1 h-[2px] bg-accent-cyan rounded-full" />
+                <div className="absolute bottom-0 left-1 right-1 h-[2px] bg-accent-primary rounded-full" />
               )}
             </div>
           );

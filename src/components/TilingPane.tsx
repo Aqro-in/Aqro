@@ -29,7 +29,7 @@ interface TilingPaneProps {
 const AGENT_META: Record<string, { label: string; badgeClass: string }> = {
   agy: {
     label: 'AGY',
-    badgeClass: 'bg-accent-cyan/10 text-accent-cyan border-accent-cyan/30',
+    badgeClass: 'bg-accent-primary/10 text-accent-primary border-accent-primary/30',
   },
   claude: {
     label: 'CLAUDE',
@@ -37,11 +37,11 @@ const AGENT_META: Record<string, { label: string; badgeClass: string }> = {
   },
   opencode: {
     label: 'OPENCODE',
-    badgeClass: 'bg-accent-violet/10 text-accent-violet border-accent-violet/30',
+    badgeClass: 'bg-accent-secondary/10 text-accent-secondary border-accent-secondary/30',
   },
   hermes: {
     label: 'HERMES',
-    badgeClass: 'bg-accent-emerald/10 text-accent-emerald border-accent-emerald/30',
+    badgeClass: 'bg-accent-success/10 text-accent-success border-accent-success/30',
   },
   custom: {
     label: 'SHELL',
@@ -83,10 +83,10 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
       data-pane-id={pane.id}
       onClick={onFocus}
       className={`group/pane relative flex flex-col w-full h-full rounded-md overflow-hidden bg-[#0a0c12] transition-all duration-100 ${
-        isDragged ? 'opacity-40 border-2 border-dashed border-accent-cyan/60 scale-[0.99]' : ''
+        isDragged ? 'opacity-40 border-2 border-dashed border-accent-primary/60 scale-[0.99]' : ''
       } ${
         isActive
-          ? 'shadow-pane-active ring-1 ring-accent-cyan/60 z-10'
+          ? 'shadow-pane-active ring-1 ring-accent-primary/60 z-10'
           : 'shadow-pane-inactive opacity-95 hover:opacity-100 border border-border-subtle'
       }`}
     >
@@ -95,13 +95,13 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
         onPointerDown={handleHeaderPointerDown}
         className={`flex items-center justify-between px-2 h-7 select-none border-b transition-colors cursor-grab active:cursor-grabbing ${
           isActive
-            ? 'bg-bg-surface border-accent-cyan/30 text-fg-primary'
+            ? 'bg-bg-surface border-accent-primary/30 text-fg-primary'
             : 'bg-bg-base border-border-subtle text-fg-muted'
         }`}
       >
         {/* Left: Move Grip, Agent Type & Active Profile */}
         <div className="flex items-center gap-1.5 min-w-0 pointer-events-none">
-          <GripVertical className="w-3 h-3 text-fg-dim group-hover/pane:text-accent-cyan transition-colors" />
+          <GripVertical className="w-3 h-3 text-fg-dim group-hover/pane:text-accent-primary transition-colors" />
 
           <div
             className={`flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-mono font-bold tracking-wider border ${meta.badgeClass}`}
@@ -111,7 +111,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
           </div>
 
           {pane.profileAlias && (
-            <div className="flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-mono bg-accent-violet/10 text-accent-violet border border-accent-violet/30">
+            <div className="flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-mono bg-accent-secondary/10 text-accent-secondary border border-accent-secondary/30">
               <ShieldCheck className="w-2.5 h-2.5" />
               <span>{pane.profileAlias}</span>
             </div>
@@ -131,7 +131,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
               onSplit('horizontal');
             }}
             title="Split Right (Alt+Shift+H)"
-            className="p-1 hover:bg-bg-card hover:text-accent-cyan rounded text-fg-dim transition-colors"
+            className="p-1 hover:bg-bg-card hover:text-accent-primary rounded text-fg-dim transition-colors"
           >
             <Columns className="w-3 h-3" />
           </button>
@@ -143,7 +143,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
               onSplit('vertical');
             }}
             title="Split Down (Alt+Shift+V)"
-            className="p-1 hover:bg-bg-card hover:text-accent-cyan rounded text-fg-dim transition-colors"
+            className="p-1 hover:bg-bg-card hover:text-accent-primary rounded text-fg-dim transition-colors"
           >
             <Rows className="w-3 h-3" />
           </button>
@@ -156,7 +156,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
                 onToggleFloat();
               }}
               title="Float Window (Alt+F)"
-              className="p-1 hover:bg-bg-card hover:text-accent-violet rounded text-fg-dim transition-colors"
+              className="p-1 hover:bg-bg-card hover:text-accent-secondary rounded text-fg-dim transition-colors"
             >
               <Layers className="w-3 h-3" />
             </button>
@@ -169,10 +169,10 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
               onToggleMaximize();
             }}
             title={pane.isMaximized ? 'Restore Size (Alt+M)' : 'Maximize Pane (Alt+M)'}
-            className="p-1 hover:bg-bg-card hover:text-accent-cyan rounded text-fg-dim transition-colors"
+            className="p-1 hover:bg-bg-card hover:text-accent-primary rounded text-fg-dim transition-colors"
           >
             {pane.isMaximized ? (
-              <Minimize2 className="w-3 h-3 text-accent-cyan" />
+              <Minimize2 className="w-3 h-3 text-accent-primary" />
             ) : (
               <Maximize2 className="w-3 h-3" />
             )}
@@ -185,7 +185,7 @@ export const TilingPane: React.FC<TilingPaneProps> = ({
               onClose();
             }}
             title="Close Pane (Alt+W)"
-            className="p-1 hover:bg-accent-rose/20 hover:text-accent-rose rounded text-fg-dim transition-colors ml-0.5"
+            className="p-1 hover:bg-accent-error/20 hover:text-accent-error rounded text-fg-dim transition-colors ml-0.5"
           >
             <X className="w-3 h-3" />
           </button>

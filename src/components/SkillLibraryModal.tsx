@@ -295,21 +295,21 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
     switch (source) {
       case 'claude':
         return (
-          <span className="px-2 py-0.5 rounded-full bg-accent-violet/15 text-accent-violet border border-accent-violet/30 text-[10px] font-mono flex items-center gap-1 font-semibold">
+          <span className="px-2 py-0.5 rounded-full bg-accent-secondary/15 text-accent-secondary border border-accent-secondary/30 text-[10px] font-mono flex items-center gap-1 font-semibold">
             <Cpu className="w-3 h-3" />
             <span>Claude Code</span>
           </span>
         );
       case 'agy':
         return (
-          <span className="px-2 py-0.5 rounded-full bg-accent-cyan/15 text-accent-cyan border border-accent-cyan/30 text-[10px] font-mono flex items-center gap-1 font-semibold">
+          <span className="px-2 py-0.5 rounded-full bg-accent-primary/15 text-accent-primary border border-accent-primary/30 text-[10px] font-mono flex items-center gap-1 font-semibold">
             <Terminal className="w-3 h-3" />
             <span>Antigravity</span>
           </span>
         );
       default:
         return (
-          <span className="px-2 py-0.5 rounded-full bg-accent-emerald/15 text-accent-emerald border border-accent-emerald/30 text-[10px] font-mono flex items-center gap-1 font-semibold">
+          <span className="px-2 py-0.5 rounded-full bg-accent-success/15 text-accent-success border border-accent-success/30 text-[10px] font-mono flex items-center gap-1 font-semibold">
             <Globe className="w-3 h-3" />
             <span>Open Source</span>
           </span>
@@ -331,8 +331,8 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
           <div
             className={`absolute top-3 right-5 z-50 px-3.5 py-2 rounded-lg border text-xs font-mono shadow-lg flex items-center gap-2 transition-all animate-slide-up ${
               notification.type === 'success'
-                ? 'bg-accent-emerald/20 border-accent-emerald/50 text-accent-emerald backdrop-blur-md'
-                : 'bg-accent-rose/20 border-accent-rose/50 text-accent-rose backdrop-blur-md'
+                ? 'bg-accent-success/20 border-accent-success/50 text-accent-success backdrop-blur-md'
+                : 'bg-accent-error/20 border-accent-error/50 text-accent-error backdrop-blur-md'
             }`}
           >
             {notification.type === 'success' ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
@@ -344,7 +344,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
         <div className="flex items-center justify-between px-5 h-13 border-b border-border-subtle bg-[#080a10]">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-accent-emerald/15 border border-accent-emerald/40 flex items-center justify-center text-accent-emerald">
+              <div className="w-7 h-7 rounded-lg bg-accent-success/15 border border-accent-success/40 flex items-center justify-center text-accent-success">
                 <Sparkles className="w-4 h-4" />
               </div>
               <div>
@@ -363,7 +363,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 onClick={() => setActiveTab('marketplace')}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono transition-all ${
                   activeTab === 'marketplace'
-                    ? 'bg-accent-emerald text-[#07090e] font-semibold shadow-sm'
+                    ? 'bg-accent-success text-bg-base font-semibold shadow-sm'
                     : 'text-fg-secondary hover:text-fg-primary hover:bg-bg-hover'
                 }`}
               >
@@ -371,7 +371,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 <span>Marketplace</span>
                 <span
                   className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                    activeTab === 'marketplace' ? 'bg-[#07090e]/20 text-[#07090e]' : 'bg-bg-surface text-fg-muted'
+                    activeTab === 'marketplace' ? 'bg-bg-base/20 text-bg-base' : 'bg-bg-surface text-fg-muted'
                   }`}
                 >
                   {marketplaceSkills.length}
@@ -382,7 +382,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 onClick={() => setActiveTab('installed')}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono transition-all ${
                   activeTab === 'installed'
-                    ? 'bg-accent-emerald text-[#07090e] font-semibold shadow-sm'
+                    ? 'bg-accent-success text-bg-base font-semibold shadow-sm'
                     : 'text-fg-secondary hover:text-fg-primary hover:bg-bg-hover'
                 }`}
               >
@@ -390,7 +390,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 <span>Installed</span>
                 <span
                   className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                    activeTab === 'installed' ? 'bg-[#07090e]/20 text-[#07090e]' : 'bg-bg-surface text-fg-muted'
+                    activeTab === 'installed' ? 'bg-bg-base/20 text-bg-base' : 'bg-bg-surface text-fg-muted'
                   }`}
                 >
                   {installedSkills.length}
@@ -401,7 +401,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 onClick={() => setActiveTab('import')}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono transition-all ${
                   activeTab === 'import'
-                    ? 'bg-accent-cyan text-[#07090e] font-semibold shadow-sm'
+                    ? 'bg-accent-primary text-bg-base font-semibold shadow-sm'
                     : 'text-fg-secondary hover:text-fg-primary hover:bg-bg-hover'
                 }`}
               >
@@ -413,7 +413,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 onClick={handleStartCreate}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono transition-all ${
                   activeTab === 'create'
-                    ? 'bg-accent-violet text-white font-semibold shadow-sm'
+                    ? 'bg-accent-secondary text-white font-semibold shadow-sm'
                     : 'text-fg-secondary hover:text-fg-primary hover:bg-bg-hover'
                 }`}
               >
@@ -445,7 +445,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     value={marketSearch}
                     onChange={(e) => setMarketSearch(e.target.value)}
                     placeholder="Search Claude, Antigravity & open-source skills by name, keyword, or trigger..."
-                    className="w-full pl-9 pr-3 py-1.5 bg-[#141824] border border-border-subtle rounded-lg text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-emerald"
+                    className="w-full pl-9 pr-3 py-1.5 bg-[#141824] border border-border-subtle rounded-lg text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-success"
                   />
                   {marketSearch && (
                     <button
@@ -467,7 +467,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     onClick={() => setSelectedSource('all')}
                     className={`px-2 py-0.5 rounded text-[11px] transition-all ${
                       selectedSource === 'all'
-                        ? 'bg-accent-emerald/20 text-accent-emerald border border-accent-emerald/30 font-semibold'
+                        ? 'bg-accent-success/20 text-accent-success border border-accent-success/30 font-semibold'
                         : 'text-fg-muted hover:text-fg-primary'
                     }`}
                   >
@@ -477,7 +477,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     onClick={() => setSelectedSource('claude')}
                     className={`px-2 py-0.5 rounded text-[11px] transition-all ${
                       selectedSource === 'claude'
-                        ? 'bg-accent-violet/20 text-accent-violet border border-accent-violet/30 font-semibold'
+                        ? 'bg-accent-secondary/20 text-accent-secondary border border-accent-secondary/30 font-semibold'
                         : 'text-fg-muted hover:text-fg-primary'
                     }`}
                   >
@@ -487,7 +487,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     onClick={() => setSelectedSource('agy')}
                     className={`px-2 py-0.5 rounded text-[11px] transition-all ${
                       selectedSource === 'agy'
-                        ? 'bg-accent-cyan/20 text-accent-cyan border border-accent-cyan/30 font-semibold'
+                        ? 'bg-accent-primary/20 text-accent-primary border border-accent-primary/30 font-semibold'
                         : 'text-fg-muted hover:text-fg-primary'
                     }`}
                   >
@@ -497,7 +497,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     onClick={() => setSelectedSource('opensource')}
                     className={`px-2 py-0.5 rounded text-[11px] transition-all ${
                       selectedSource === 'opensource'
-                        ? 'bg-accent-emerald/20 text-accent-emerald border border-accent-emerald/30 font-semibold'
+                        ? 'bg-accent-success/20 text-accent-success border border-accent-success/30 font-semibold'
                         : 'text-fg-muted hover:text-fg-primary'
                     }`}
                   >
@@ -514,7 +514,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     onClick={() => setSelectedCategory(cat)}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-mono whitespace-nowrap transition-all border ${
                       selectedCategory === cat
-                        ? 'bg-accent-emerald text-[#07090e] border-accent-emerald font-semibold shadow-sm'
+                        ? 'bg-accent-success text-bg-base border-accent-success font-semibold shadow-sm'
                         : 'bg-[#141824] text-fg-muted border-border-subtle hover:border-border-muted hover:text-fg-primary'
                     }`}
                   >
@@ -536,7 +536,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                       setSelectedCategory('All');
                       setSelectedSource('all');
                     }}
-                    className="mt-3 px-3 py-1.5 rounded-md bg-[#141824] border border-border-subtle text-accent-emerald text-xs font-mono"
+                    className="mt-3 px-3 py-1.5 rounded-md bg-[#141824] border border-border-subtle text-accent-success text-xs font-mono"
                   >
                     Reset Filters
                   </button>
@@ -557,7 +557,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                           {/* Card Header */}
                           <div className="flex items-start justify-between gap-2 mb-2">
                             <div className="min-w-0">
-                              <h4 className="text-xs font-bold font-mono text-fg-primary truncate group-hover:text-accent-emerald transition-colors">
+                              <h4 className="text-xs font-bold font-mono text-fg-primary truncate group-hover:text-accent-success transition-colors">
                                 {skill.title}
                               </h4>
                               <span className="text-[10px] text-fg-dim font-mono">{skill.name}</span>
@@ -631,7 +631,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                               <button
                                 onClick={() => handleInjectToActiveProject(skill.name)}
                                 disabled={isInjecting}
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-emerald/15 hover:bg-accent-emerald/25 border border-accent-emerald/40 text-accent-emerald text-[11px] font-mono font-medium transition-all"
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-success/15 hover:bg-accent-success/25 border border-accent-success/40 text-accent-success text-[11px] font-mono font-medium transition-all"
                                 title="Skill is installed! Click to inject into current workspace"
                               >
                                 {isInjecting ? (
@@ -645,7 +645,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                               <button
                                 onClick={() => handleInstallMarketplaceSkill(skill)}
                                 disabled={isInstalling}
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-emerald hover:bg-accent-emerald/90 text-[#07090e] text-[11px] font-mono font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50"
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-success hover:bg-accent-success/90 text-bg-base text-[11px] font-mono font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50"
                               >
                                 {isInstalling ? (
                                   <>
@@ -685,7 +685,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     value={installedSearch}
                     onChange={(e) => setInstalledSearch(e.target.value)}
                     placeholder="Search installed skills..."
-                    className="w-full pl-8 pr-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-emerald"
+                    className="w-full pl-8 pr-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-success"
                   />
                 </div>
 
@@ -714,7 +714,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                         }}
                         className={`p-3 rounded-lg cursor-pointer text-xs transition-all border ${
                           isSelected
-                            ? 'bg-[#151a28] text-fg-primary border-accent-emerald/40 shadow-sm'
+                            ? 'bg-[#151a28] text-fg-primary border-accent-success/40 shadow-sm'
                             : 'bg-[#0e121d] text-fg-secondary border-border-subtle hover:border-border-muted hover:text-fg-primary'
                         }`}
                       >
@@ -771,7 +771,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                         type="text"
                         value={editTitle}
                         onChange={(e) => setEditTitle(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-emerald"
+                        className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-success"
                       />
                     </div>
                   </div>
@@ -784,7 +784,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                       type="text"
                       value={editDesc}
                       onChange={(e) => setEditDesc(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-emerald"
+                      className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-success"
                     />
                   </div>
 
@@ -796,7 +796,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                       type="text"
                       value={editTriggers}
                       onChange={(e) => setEditTriggers(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-emerald"
+                      className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-success"
                     />
                   </div>
 
@@ -807,7 +807,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     <textarea
                       value={editContent}
                       onChange={(e) => setEditContent(e.target.value)}
-                      className="flex-1 w-full p-3 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-emerald resize-none"
+                      className="flex-1 w-full p-3 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-success resize-none"
                     />
                   </div>
 
@@ -821,7 +821,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     </button>
                     <button
                       type="submit"
-                      className="px-4 py-1.5 rounded-md bg-accent-emerald text-[#07090e] font-mono text-xs font-bold"
+                      className="px-4 py-1.5 rounded-md bg-accent-success text-bg-base font-mono text-xs font-bold"
                     >
                       Save Changes
                     </button>
@@ -846,7 +846,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => handleInjectToActiveProject(activeInstalledSkill.name, 'agy')}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent-emerald/15 hover:bg-accent-emerald/25 border border-accent-emerald/40 text-accent-emerald text-xs font-mono font-medium transition-all shadow-sm"
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent-success/15 hover:bg-accent-success/25 border border-accent-success/40 text-accent-success text-xs font-mono font-medium transition-all shadow-sm"
                         title="Inject into active workspace (.agents/skills/)"
                       >
                         <Zap className="w-3.5 h-3.5" />
@@ -863,7 +863,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
 
                       <button
                         onClick={() => handleDeleteSkill(activeInstalledSkill.name)}
-                        className="p-1.5 rounded-md text-fg-dim hover:text-accent-rose hover:bg-[#141824] transition-colors"
+                        className="p-1.5 rounded-md text-fg-dim hover:text-accent-error hover:bg-[#141824] transition-colors"
                         title="Delete Skill"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -910,7 +910,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
           <div className="flex-1 flex flex-col p-6 bg-[#0a0c13] overflow-y-auto">
             <div className="max-w-2xl mx-auto w-full space-y-5">
               <div className="text-center space-y-1">
-                <div className="w-10 h-10 rounded-xl bg-accent-cyan/15 border border-accent-cyan/40 text-accent-cyan flex items-center justify-center mx-auto mb-2">
+                <div className="w-10 h-10 rounded-xl bg-accent-primary/15 border border-accent-primary/40 text-accent-primary flex items-center justify-center mx-auto mb-2">
                   <ArrowDownToLine className="w-5 h-5" />
                 </div>
                 <h3 className="text-sm font-bold font-mono text-fg-primary">
@@ -933,13 +933,13 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                       value={importUrl}
                       onChange={(e) => setImportUrl(e.target.value)}
                       placeholder="https://raw.githubusercontent.com/owner/repo/main/skills/agent-spec/SKILL.md"
-                      className="w-full pl-9 pr-3 py-2 bg-[#121622] border border-border-subtle rounded-lg text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-cyan"
+                      className="w-full pl-9 pr-3 py-2 bg-[#121622] border border-border-subtle rounded-lg text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-primary"
                     />
                   </div>
                 </div>
 
                 {importError && (
-                  <div className="p-3 rounded-lg bg-accent-rose/15 border border-accent-rose/40 text-accent-rose text-xs font-mono flex items-center gap-2">
+                  <div className="p-3 rounded-lg bg-accent-error/15 border border-accent-error/40 text-accent-error text-xs font-mono flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 flex-shrink-0" />
                     <span>{importError}</span>
                   </div>
@@ -979,7 +979,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                   <button
                     type="submit"
                     disabled={importLoading || !importUrl.trim()}
-                    className="flex items-center gap-1.5 px-5 py-2 rounded-lg bg-accent-cyan hover:bg-accent-cyan/90 text-[#07090e] font-mono text-xs font-bold transition-all disabled:opacity-50"
+                    className="flex items-center gap-1.5 px-5 py-2 rounded-lg bg-accent-primary hover:bg-accent-primary/90 text-bg-base font-mono text-xs font-bold transition-all disabled:opacity-50"
                   >
                     {importLoading ? (
                       <>
@@ -1016,7 +1016,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
                   placeholder="e.g. react-native-expo"
-                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
                 />
               </div>
               <div>
@@ -1028,7 +1028,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
                   placeholder="e.g. React Native & Expo Specialist"
-                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
                 />
               </div>
             </div>
@@ -1042,7 +1042,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 value={editDesc}
                 onChange={(e) => setEditDesc(e.target.value)}
                 placeholder="Provides architecture patterns and testing rules for mobile apps..."
-                className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
               />
             </div>
 
@@ -1056,7 +1056,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                   value={editTriggers}
                   onChange={(e) => setEditTriggers(e.target.value)}
                   placeholder="expo build, react native, mobile navigation"
-                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
                 />
               </div>
               <div>
@@ -1068,7 +1068,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                   value={editTags}
                   onChange={(e) => setEditTags(e.target.value)}
                   placeholder="react-native, mobile, expo, ios, android"
-                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                  className="w-full px-2.5 py-1.5 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
                 />
               </div>
             </div>
@@ -1081,7 +1081,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                 value={editContent}
                 onChange={(e) => setEditContent(e.target.value)}
                 rows={10}
-                className="flex-1 w-full p-3 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet resize-none"
+                className="flex-1 w-full p-3 bg-[#141824] border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary resize-none"
               />
             </div>
 
@@ -1095,7 +1095,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 rounded-md bg-accent-violet text-white font-mono text-xs font-bold shadow-sm"
+                className="px-4 py-1.5 rounded-md bg-accent-secondary text-white font-mono text-xs font-bold shadow-sm"
               >
                 Create & Save Skill
               </button>
@@ -1172,7 +1172,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                         handleInjectToActiveProject(previewSkill.name);
                         setPreviewSkill(null);
                       }}
-                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-accent-emerald text-[#07090e] font-mono text-xs font-bold"
+                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-accent-success text-bg-base font-mono text-xs font-bold"
                     >
                       <Zap className="w-3.5 h-3.5" />
                       <span>Inject to Active Project</span>
@@ -1183,7 +1183,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                         await handleInstallMarketplaceSkill(previewSkill as MarketplaceSkill);
                         setPreviewSkill(null);
                       }}
-                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-accent-emerald text-[#07090e] font-mono text-xs font-bold"
+                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-accent-success text-bg-base font-mono text-xs font-bold"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Install Skill</span>

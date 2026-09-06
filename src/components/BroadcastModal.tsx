@@ -95,7 +95,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-5 h-12 border-b border-border-subtle bg-bg-card">
           <div className="flex items-center gap-2">
-            <Radio className="w-4 h-4 text-accent-cyan" />
+            <Radio className="w-4 h-4 text-accent-primary" />
             <h3 className="text-xs font-semibold text-fg-primary font-mono">
               Multi-Cast Broadcast Input
             </h3>
@@ -119,7 +119,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
               <button
                 type="button"
                 onClick={selectAll}
-                className="text-[11px] font-mono text-accent-cyan hover:underline"
+                className="text-[11px] font-mono text-accent-primary hover:underline"
               >
                 {selectedPaneIds.length === paneList.length ? 'Deselect All' : 'Select All'}
               </button>
@@ -141,7 +141,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
                     onClick={() => selectByAgent(agent)}
                     className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase transition-all border ${
                       isSelected
-                        ? 'bg-accent-cyan/15 text-accent-cyan border-accent-cyan/40 font-bold'
+                        ? 'bg-accent-primary/15 text-accent-primary border-accent-primary/40 font-bold'
                         : 'bg-bg-card text-fg-muted border-border-subtle hover:text-fg-primary'
                     }`}
                   >
@@ -170,21 +170,21 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
                       onClick={() => togglePane(pane.id)}
                       className={`flex items-center justify-between p-2 rounded cursor-pointer border transition-all ${
                         isChecked
-                          ? 'bg-bg-card border-accent-cyan/40 text-fg-primary'
+                          ? 'bg-bg-card border-accent-primary/40 text-fg-primary'
                           : 'bg-transparent border-transparent text-fg-muted hover:bg-bg-card/50'
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         {isChecked ? (
-                          <CheckSquare className="w-3.5 h-3.5 text-accent-cyan flex-shrink-0" />
+                          <CheckSquare className="w-3.5 h-3.5 text-accent-primary flex-shrink-0" />
                         ) : (
                           <Square className="w-3.5 h-3.5 text-fg-dim flex-shrink-0" />
                         )}
-                        <span className="font-mono text-xs font-semibold uppercase text-accent-cyan">
+                        <span className="font-mono text-xs font-semibold uppercase text-accent-primary">
                           {pane.agent}
                         </span>
                         {pane.profileAlias && (
-                          <span className="text-[10px] font-mono text-accent-violet">
+                          <span className="text-[10px] font-mono text-accent-secondary">
                             [{pane.profileAlias}]
                           </span>
                         )}
@@ -229,7 +229,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
               onChange={(e) => setCommand(e.target.value)}
               placeholder="e.g. git status, npm test, or agent prompt..."
               autoFocus
-              className="w-full px-3 py-2 bg-bg-card border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-cyan transition-colors"
+              className="w-full px-3 py-2 bg-bg-card border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-primary transition-colors"
             />
 
             <div className="flex items-center justify-between pt-1">
@@ -238,7 +238,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
                   type="checkbox"
                   checked={appendEnter}
                   onChange={(e) => setAppendEnter(e.target.checked)}
-                  className="rounded bg-bg-base border-border-muted text-accent-cyan focus:ring-0"
+                  className="rounded bg-bg-base border-border-muted text-accent-primary focus:ring-0"
                 />
                 <span>Execute immediately (Append Enter \r)</span>
               </label>
@@ -257,7 +257,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
             <button
               type="submit"
               disabled={!command.trim() || selectedPaneIds.length === 0}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-accent-cyan hover:bg-accent-cyan/90 text-[#07090e] font-mono font-semibold text-xs transition-all shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-accent-primary hover:bg-accent-primary/90 text-bg-base font-mono font-semibold text-xs transition-all shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Send className="w-3.5 h-3.5" />
               <span>Broadcast ({selectedPaneIds.length})</span>

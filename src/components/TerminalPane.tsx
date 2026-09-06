@@ -18,6 +18,30 @@ import {
 import { wsClient } from '../services/websocket';
 import { fetchSessionBuffer } from '../services/api';
 
+const premiumTerminalTheme = {
+  background: '#0D0A08',
+  foreground: '#EBE2D5',
+  cursor: '#D4AF37',
+  cursorAccent: '#120E0B',
+  selectionBackground: 'rgba(212, 175, 55, 0.25)',
+  black: '#1A1411',
+  red: '#B23A48',
+  green: '#7CA064',
+  yellow: '#D4AF37',
+  blue: '#5B7C99',
+  magenta: '#8F667A',
+  cyan: '#719293',
+  white: '#B5A99C',
+  brightBlack: '#332822',
+  brightRed: '#C94B5B',
+  brightGreen: '#8CB872',
+  brightYellow: '#E5C254',
+  brightBlue: '#6C93B5',
+  brightMagenta: '#A87A91',
+  brightCyan: '#86ADAE',
+  brightWhite: '#EBE2D5',
+};
+
 interface TerminalPaneProps {
   sessionId: string;
   isActive: boolean;
@@ -104,7 +128,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   useEffect(() => {
     if (!terminalRef.current) return;
 
-    // Create xterm instance with Hyprland cyberpunk dark theme
+    // Create xterm instance with premium dark brown + gold theme
     const term = new Terminal({
       cursorBlink: true,
       cursorStyle: 'bar',
@@ -112,30 +136,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       fontSize,
       lineHeight: 1.25,
       letterSpacing: 0,
-      theme: {
-        background: '#0a0d14',
-        foreground: '#e2e8f0',
-        cursor: '#00f5d4',
-        cursorAccent: '#0a0d14',
-        selectionBackground: 'rgba(0, 245, 212, 0.28)',
-        selectionInactiveBackground: 'rgba(0, 245, 212, 0.15)',
-        black: '#0a0d14',
-        red: '#f43f5e',
-        green: '#10b981',
-        yellow: '#f59e0b',
-        blue: '#3b82f6',
-        magenta: '#8b5cf6',
-        cyan: '#06b6d4',
-        white: '#cbd5e1',
-        brightBlack: '#475569',
-        brightRed: '#fb7185',
-        brightGreen: '#34d399',
-        brightYellow: '#fbbf24',
-        brightBlue: '#60a5fa',
-        brightMagenta: '#a78bfa',
-        brightCyan: '#22d3ee',
-        brightWhite: '#f8fafc',
-      },
+      theme: premiumTerminalTheme,
       allowTransparency: true,
       scrollback: 10000,
     });
@@ -242,7 +243,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   }, [matchCase, matchWholeWord, useRegex, isSearchOpen, performSearch, searchQuery]);
 
   return (
-    <div className="relative w-full h-full bg-[#0a0d14] overflow-hidden select-text group/terminal">
+    <div className="relative w-full h-full bg-[#0D0A08] overflow-hidden select-text group/terminal">
       {/* Terminal Viewport */}
       <div
         ref={terminalRef}
@@ -252,8 +253,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
       {/* Floating In-Pane Search Bar Overlay */}
       {isSearchOpen && (
-        <div className="absolute top-2 right-4 z-30 flex items-center gap-1.5 p-1.5 rounded-lg bg-[#0c0f18]/95 border border-accent-cyan/40 shadow-2xl backdrop-blur-md animate-slide-down font-mono text-xs">
-          <Search className="w-3.5 h-3.5 text-accent-cyan ml-1 flex-shrink-0" />
+        <div className="absolute top-2 right-4 z-30 flex items-center gap-1.5 p-1.5 rounded-lg bg-[#0c0f18]/95 border border-accent-primary/40 shadow-2xl backdrop-blur-md animate-slide-down font-mono text-xs">
+          <Search className="w-3.5 h-3.5 text-accent-primary ml-1 flex-shrink-0" />
 
           <input
             ref={searchInputRef}
@@ -278,14 +279,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               }
             }}
             placeholder="Find in terminal..."
-            className="w-44 px-2 py-1 bg-bg-base border border-border-subtle rounded text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-cyan"
+            className="w-44 px-2 py-1 bg-bg-base border border-border-subtle rounded text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-primary"
           />
 
           {/* Matches status */}
           {searchQuery && (
             <span
               className={`text-[10px] px-1 font-bold ${
-                hasMatches === false ? 'text-accent-rose' : 'text-accent-cyan'
+                hasMatches === false ? 'text-accent-error' : 'text-accent-primary'
               }`}
             >
               {hasMatches === false ? '0' : 'found'}
@@ -297,7 +298,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               onClick={() => performSearch('prev')}
               title="Previous Match (Shift+Enter)"
-              className="p-1 hover:bg-bg-hover hover:text-accent-cyan rounded text-fg-muted transition-colors"
+              className="p-1 hover:bg-bg-hover hover:text-accent-primary rounded text-fg-muted transition-colors"
             >
               <ChevronUp className="w-3.5 h-3.5" />
             </button>
@@ -305,7 +306,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               onClick={() => performSearch('next')}
               title="Next Match (Enter)"
-              className="p-1 hover:bg-bg-hover hover:text-accent-cyan rounded text-fg-muted transition-colors"
+              className="p-1 hover:bg-bg-hover hover:text-accent-primary rounded text-fg-muted transition-colors"
             >
               <ChevronDown className="w-3.5 h-3.5" />
             </button>
@@ -315,7 +316,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               onClick={() => setMatchCase((prev) => !prev)}
               title="Match Case"
               className={`p-1 rounded transition-colors text-[11px] font-bold ${
-                matchCase ? 'bg-accent-cyan/20 text-accent-cyan' : 'text-fg-dim hover:text-fg-primary'
+                matchCase ? 'bg-accent-primary/20 text-accent-primary' : 'text-fg-dim hover:text-fg-primary'
               }`}
             >
               <CaseSensitive className="w-3.5 h-3.5" />
@@ -326,7 +327,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               onClick={() => setMatchWholeWord((prev) => !prev)}
               title="Match Whole Word"
               className={`p-1 rounded transition-colors text-[11px] font-bold ${
-                matchWholeWord ? 'bg-accent-cyan/20 text-accent-cyan' : 'text-fg-dim hover:text-fg-primary'
+                matchWholeWord ? 'bg-accent-primary/20 text-accent-primary' : 'text-fg-dim hover:text-fg-primary'
               }`}
             >
               <WholeWord className="w-3.5 h-3.5" />
@@ -337,7 +338,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               onClick={() => setUseRegex((prev) => !prev)}
               title="Use Regular Expression"
               className={`p-1 rounded transition-colors text-[11px] font-bold ${
-                useRegex ? 'bg-accent-cyan/20 text-accent-cyan' : 'text-fg-dim hover:text-fg-primary'
+                useRegex ? 'bg-accent-primary/20 text-accent-primary' : 'text-fg-dim hover:text-fg-primary'
               }`}
             >
               <Regex className="w-3.5 h-3.5" />
@@ -347,7 +348,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               onClick={closeSearch}
               title="Close Search (Esc)"
-              className="p-1 hover:bg-bg-hover hover:text-accent-rose rounded text-fg-dim transition-colors ml-0.5"
+              className="p-1 hover:bg-bg-hover hover:text-accent-error rounded text-fg-dim transition-colors ml-0.5"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -369,7 +370,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                 setIsProcessExited(false);
                 onRestart();
               }}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-accent-cyan/15 hover:bg-accent-cyan/25 border border-accent-cyan/40 text-accent-cyan text-xs font-bold transition-all shadow-sm active:scale-95"
+              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-accent-primary/15 hover:bg-accent-primary/25 border border-accent-primary/40 text-accent-primary text-xs font-bold transition-all shadow-sm active:scale-95"
             >
               <RotateCcw className="w-3 h-3" />
               <span>Restart Session</span>
@@ -386,7 +387,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             setTimeout(() => searchInputRef.current?.focus(), 50);
           }}
           title="Find in Terminal (Ctrl+F)"
-          className="p-1 hover:bg-bg-hover hover:text-accent-cyan rounded text-fg-dim transition-colors"
+          className="p-1 hover:bg-bg-hover hover:text-accent-primary rounded text-fg-dim transition-colors"
         >
           <Search className="w-3 h-3" />
         </button>
@@ -402,7 +403,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         <button
           onClick={() => handleZoom(1)}
           title="Zoom In (Increase Font Size)"
-          className="p-1 hover:bg-bg-hover hover:text-accent-cyan rounded text-fg-dim transition-colors"
+          className="p-1 hover:bg-bg-hover hover:text-accent-primary rounded text-fg-dim transition-colors"
         >
           <ZoomIn className="w-3 h-3" />
         </button>
@@ -410,7 +411,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         <button
           onClick={() => handleZoom(-1)}
           title="Zoom Out (Decrease Font Size)"
-          className="p-1 hover:bg-bg-hover hover:text-accent-cyan rounded text-fg-dim transition-colors"
+          className="p-1 hover:bg-bg-hover hover:text-accent-primary rounded text-fg-dim transition-colors"
         >
           <ZoomOut className="w-3 h-3" />
         </button>

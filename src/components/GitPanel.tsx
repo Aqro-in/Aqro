@@ -235,9 +235,9 @@ export const GitPanel: React.FC<GitPanelProps> = ({
     switch (fileStatus) {
       case 'added':
       case 'untracked':
-        return <FilePlus className="w-3.5 h-3.5 text-accent-emerald flex-shrink-0" />;
+        return <FilePlus className="w-3.5 h-3.5 text-accent-success flex-shrink-0" />;
       case 'deleted':
-        return <FileX className="w-3.5 h-3.5 text-accent-rose flex-shrink-0" />;
+        return <FileX className="w-3.5 h-3.5 text-accent-error flex-shrink-0" />;
       case 'modified':
       default:
         return <FileEdit className="w-3.5 h-3.5 text-accent-amber flex-shrink-0" />;
@@ -250,7 +250,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
         {/* Header Bar */}
         <div className="flex items-center justify-between px-3.5 h-11 border-b border-border-subtle bg-bg-card">
           <div className="flex items-center gap-2">
-            <GitBranch className="w-4 h-4 text-accent-cyan" />
+            <GitBranch className="w-4 h-4 text-accent-primary" />
             <span className="font-mono font-semibold text-xs text-fg-primary">Source Control</span>
           </div>
 
@@ -259,8 +259,8 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             <button
               onClick={handlePull}
               disabled={isSyncing}
-              className={`p-1.5 rounded text-fg-muted hover:text-accent-cyan hover:bg-bg-hover transition-colors ${
-                isSyncing ? 'animate-pulse text-accent-cyan' : ''
+              className={`p-1.5 rounded text-fg-muted hover:text-accent-primary hover:bg-bg-hover transition-colors ${
+                isSyncing ? 'animate-pulse text-accent-primary' : ''
               }`}
               title="Pull from remote (git pull)"
             >
@@ -271,8 +271,8 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             <button
               onClick={handlePush}
               disabled={isSyncing}
-              className={`p-1.5 rounded text-fg-muted hover:text-accent-cyan hover:bg-bg-hover transition-colors ${
-                isSyncing ? 'animate-pulse text-accent-cyan' : ''
+              className={`p-1.5 rounded text-fg-muted hover:text-accent-primary hover:bg-bg-hover transition-colors ${
+                isSyncing ? 'animate-pulse text-accent-primary' : ''
               }`}
               title="Push to remote (git push)"
             >
@@ -291,7 +291,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             {/* Pop Stash */}
             <button
               onClick={handleStashPop}
-              className="p-1.5 rounded text-fg-muted hover:text-accent-emerald hover:bg-bg-hover transition-colors"
+              className="p-1.5 rounded text-fg-muted hover:text-accent-success hover:bg-bg-hover transition-colors"
               title="Pop latest stash (git stash pop)"
             >
               <FolderSync className="w-3.5 h-3.5" />
@@ -301,7 +301,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               onClick={refreshGit}
               disabled={isRefreshing}
               className={`p-1.5 rounded text-fg-muted hover:text-fg-primary hover:bg-bg-hover transition-colors ${
-                isRefreshing ? 'animate-spin text-accent-cyan' : ''
+                isRefreshing ? 'animate-spin text-accent-primary' : ''
               }`}
               title="Refresh Git Status"
             >
@@ -325,7 +325,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               <select
                 value={status?.branch || 'HEAD'}
                 onChange={(e) => handleBranchChange(e.target.value)}
-                className="bg-bg-card border border-border-subtle rounded px-2 py-0.5 text-xs font-mono text-accent-cyan focus:outline-none focus:border-accent-cyan truncate max-w-[140px]"
+                className="bg-bg-card border border-border-subtle rounded px-2 py-0.5 text-xs font-mono text-accent-primary focus:outline-none focus:border-accent-primary truncate max-w-[140px]"
               >
                 {branches.map((b) => (
                   <option key={b} value={b}>
@@ -334,7 +334,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                 ))}
               </select>
             ) : (
-              <span className="text-xs font-mono text-accent-cyan font-medium">
+              <span className="text-xs font-mono text-accent-primary font-medium">
                 {status?.branch || 'main'}
               </span>
             )}
@@ -343,7 +343,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           {status && (status.ahead > 0 || status.behind > 0) && (
             <div className="flex items-center gap-1 font-mono text-[10px]">
               {status.ahead > 0 && (
-                <span className="text-accent-emerald flex items-center" title={`${status.ahead} commit(s) ahead of remote`}>
+                <span className="text-accent-success flex items-center" title={`${status.ahead} commit(s) ahead of remote`}>
                   ↑{status.ahead}
                 </span>
               )}
@@ -371,14 +371,14 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               }}
               placeholder="Commit message (Ctrl+Enter to commit)..."
               rows={2}
-              className="w-full px-2.5 py-2 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-cyan transition-colors resize-none"
+              className="w-full px-2.5 py-2 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary placeholder-fg-dim focus:outline-none focus:border-accent-primary transition-colors resize-none"
             />
 
             <div className="flex gap-1.5">
               <button
                 onClick={() => handleCommit(false)}
                 disabled={!commitMessage.trim() || staged.length === 0 || isCommitting}
-                className="flex-1 py-1.5 px-2.5 rounded-md bg-accent-cyan/15 hover:bg-accent-cyan/25 border border-accent-cyan/30 text-accent-cyan text-xs font-mono font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5"
+                className="flex-1 py-1.5 px-2.5 rounded-md bg-accent-primary/15 hover:bg-accent-primary/25 border border-accent-primary/30 text-accent-primary text-xs font-mono font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>Commit</span>
@@ -404,7 +404,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               <div className="flex items-center gap-1">
                 {isStagedCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 <span className="font-semibold text-fg-secondary">STAGED CHANGES</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-accent-emerald/10 text-accent-emerald font-bold">
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-accent-success/10 text-accent-success font-bold">
                   {staged.length}
                 </span>
               </div>
@@ -475,7 +475,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                     e.stopPropagation();
                     handleStageAll();
                   }}
-                  className="text-[10px] text-fg-dim hover:text-accent-emerald p-1"
+                  className="text-[10px] text-fg-dim hover:text-accent-success p-1"
                   title="Stage All"
                 >
                   <Plus className="w-3 h-3" />
@@ -504,14 +504,14 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100">
                         <button
                           onClick={(e) => handleDiscardFile(e, file.path)}
-                          className="p-0.5 text-fg-muted hover:text-accent-rose"
+                          className="p-0.5 text-fg-muted hover:text-accent-error"
                           title="Discard changes"
                         >
                           <RotateCcw className="w-3 h-3" />
                         </button>
                         <button
                           onClick={(e) => handleStageFile(e, file.path)}
-                          className="p-0.5 text-fg-muted hover:text-accent-emerald"
+                          className="p-0.5 text-fg-muted hover:text-accent-success"
                           title="Stage file"
                         >
                           <Plus className="w-3 h-3" />
@@ -545,13 +545,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                     <div
                       key={c.hash}
                       onClick={() => handleOpenCommitDiff(c)}
-                      className="p-2 rounded bg-bg-base border border-border-subtle hover:border-accent-cyan/40 hover:bg-bg-card transition-all cursor-pointer text-xs space-y-1 group"
+                      className="p-2 rounded bg-bg-base border border-border-subtle hover:border-accent-primary/40 hover:bg-bg-card transition-all cursor-pointer text-xs space-y-1 group"
                       title="Click to view commit diff & details"
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5">
-                          <CommitIcon className="w-3 h-3 text-accent-cyan group-hover:rotate-12 transition-transform" />
-                          <span className="font-mono text-[10px] text-accent-cyan font-bold">
+                          <CommitIcon className="w-3 h-3 text-accent-primary group-hover:rotate-12 transition-transform" />
+                          <span className="font-mono text-[10px] text-accent-primary font-bold">
                             {c.shortHash}
                           </span>
                         </div>

@@ -120,7 +120,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-5 h-12 border-b border-border-subtle bg-bg-card">
           <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-accent-cyan" />
+            <Terminal className="w-4 h-4 text-accent-primary" />
             <h3 className="text-xs font-semibold text-fg-primary font-mono">
               New Agent Session
             </h3>
@@ -149,7 +149,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                     onClick={() => setSelectedAgent(a.id)}
                     className={`flex items-center justify-between p-2.5 rounded-lg border cursor-pointer transition-all ${
                       isSelected
-                        ? 'bg-bg-hover border-accent-cyan text-fg-primary'
+                        ? 'bg-bg-hover border-accent-primary text-fg-primary'
                         : 'bg-bg-card border-border-subtle text-fg-secondary hover:border-border-muted hover:text-fg-primary'
                     }`}
                   >
@@ -158,7 +158,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                       <div className="text-[10px] text-fg-dim font-mono">{a.command}</div>
                     </div>
                     {a.detected && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-accent-emerald flex-shrink-0" title="Detected on system" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-accent-success flex-shrink-0" title="Detected on system" />
                     )}
                   </div>
                 );
@@ -175,7 +175,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
               <select
                 value={selectedProfileId}
                 onChange={(e) => setSelectedProfileId(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-bg-card border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-cyan"
+                className="w-full px-2.5 py-1.5 bg-bg-card border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-primary"
               >
                 <option value="">Default Environment</option>
                 {agentProfiles.map((p) => (
@@ -197,7 +197,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                 type="text"
                 value={cwd}
                 onChange={(e) => setCwd(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-bg-card border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-cyan"
+                className="w-full px-2.5 py-1.5 bg-bg-card border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-primary"
                 placeholder="C:\Projects\my-app"
               />
             </div>
@@ -214,7 +214,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                 onClick={() => setSplitDirection('horizontal')}
                 className={`flex items-center justify-center gap-2 py-1.5 rounded-md border text-xs font-mono transition-colors ${
                   splitDirection === 'horizontal'
-                    ? 'bg-bg-hover border-accent-cyan text-accent-cyan'
+                    ? 'bg-bg-hover border-accent-primary text-accent-primary'
                     : 'bg-bg-card border-border-subtle text-fg-secondary hover:text-fg-primary'
                 }`}
               >
@@ -227,7 +227,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                 onClick={() => setSplitDirection('vertical')}
                 className={`flex items-center justify-center gap-2 py-1.5 rounded-md border text-xs font-mono transition-colors ${
                   splitDirection === 'vertical'
-                    ? 'bg-bg-hover border-accent-cyan text-accent-cyan'
+                    ? 'bg-bg-hover border-accent-primary text-accent-primary'
                     : 'bg-bg-card border-border-subtle text-fg-secondary hover:text-fg-primary'
                 }`}
               >
@@ -246,7 +246,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                   type="checkbox"
                   checked={skipPermissions}
                   onChange={(e) => setSkipPermissions(e.target.checked)}
-                  className="rounded bg-bg-base border-border-muted text-accent-cyan focus:ring-0"
+                  className="rounded bg-bg-base border-border-muted text-accent-primary focus:ring-0"
                 />
               </div>
 
@@ -260,7 +260,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
                       onClick={() => setReasoningEffort(lvl)}
                       className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase transition-colors ${
                         reasoningEffort === lvl
-                          ? 'bg-accent-cyan/20 text-accent-cyan border border-accent-cyan/30'
+                          ? 'bg-accent-primary/20 text-accent-primary border border-accent-primary/30'
                           : 'bg-bg-base text-fg-dim hover:text-fg-secondary'
                       }`}
                     >
@@ -283,7 +283,7 @@ export const SessionLauncherModal: React.FC<SessionLauncherModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-4 py-1.5 rounded-md bg-accent-cyan hover:bg-accent-cyan/90 text-[#07090e] font-mono font-semibold text-xs transition-all shadow-sm"
+              className="px-4 py-1.5 rounded-md bg-accent-primary hover:bg-accent-primary/90 text-bg-base font-mono font-semibold text-xs transition-all shadow-sm"
             >
               Launch Session
             </button>

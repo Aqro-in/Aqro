@@ -124,7 +124,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-5 h-12 border-b border-border-subtle bg-bg-card">
           <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-accent-violet" />
+            <Users className="w-4 h-4 text-accent-secondary" />
             <h3 className="text-xs font-semibold text-fg-primary font-mono">
               Multi-Account Profile Isolation
             </h3>
@@ -149,7 +149,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
               }}
               className={`px-3 py-1.5 border-b-2 font-medium transition-colors ${
                 activeTab === agent
-                  ? 'border-accent-violet text-fg-primary'
+                  ? 'border-accent-secondary text-fg-primary'
                   : 'border-transparent text-fg-muted hover:text-fg-secondary'
               }`}
             >
@@ -167,7 +167,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
             </span>
             <button
               onClick={() => setIsCreating(!isCreating)}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-violet/15 hover:bg-accent-violet/25 border border-accent-violet/30 text-accent-violet text-xs font-mono font-medium transition-all"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-secondary/15 hover:bg-accent-secondary/25 border border-accent-secondary/30 text-accent-secondary text-xs font-mono font-medium transition-all"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{isCreating ? 'Cancel' : 'New Profile'}</span>
@@ -182,7 +182,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
               </span>
 
               {error && (
-                <div className="p-2 rounded bg-accent-rose/10 border border-accent-rose/30 text-accent-rose text-xs">
+                <div className="p-2 rounded bg-accent-error/10 border border-accent-error/30 text-accent-error text-xs">
                   {error}
                 </div>
               )}
@@ -197,7 +197,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
                     value={alias}
                     onChange={(e) => setAlias(e.target.value)}
                     placeholder="work or personal"
-                    className="w-full px-2.5 py-1.5 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                    className="w-full px-2.5 py-1.5 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
                   />
                 </div>
                 <div>
@@ -209,7 +209,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Work Enterprise Account"
-                    className="w-full px-2.5 py-1.5 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet"
+                    className="w-full px-2.5 py-1.5 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary"
                   />
                 </div>
               </div>
@@ -223,7 +223,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
                   onChange={(e) => setCustomEnv(e.target.value)}
                   placeholder="GOOGLE_CLOUD_PROJECT=my-prod-project"
                   rows={2}
-                  className="w-full px-2.5 py-1.5 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-violet resize-none"
+                  className="w-full px-2.5 py-1.5 bg-bg-base border border-border-subtle rounded-md text-xs font-mono text-fg-primary focus:outline-none focus:border-accent-secondary resize-none"
                 />
               </div>
 
@@ -237,7 +237,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-3.5 py-1 rounded-md bg-accent-violet hover:bg-accent-violet/90 text-white font-mono text-xs font-medium"
+                  className="px-3.5 py-1 rounded-md bg-accent-secondary hover:bg-accent-secondary/90 text-white font-mono text-xs font-medium"
                 >
                   Save Profile
                 </button>
@@ -258,14 +258,14 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
                   className="flex items-center justify-between p-3 rounded-lg bg-bg-card border border-border-subtle hover:border-border-muted transition-all"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="p-2 rounded-md bg-bg-surface text-accent-violet border border-border-subtle">
+                    <div className="p-2 rounded-md bg-bg-surface text-accent-secondary border border-border-subtle">
                       <Key className="w-3.5 h-3.5" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs font-semibold text-fg-primary">{p.alias}</span>
                         {p.isDefault && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-accent-violet/15 text-accent-violet font-mono">
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-accent-secondary/15 text-accent-secondary font-mono">
                             Default
                           </span>
                         )}
@@ -287,7 +287,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
 
                     <button
                       onClick={() => onReAuthenticate(p)}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-accent-violet/15 hover:bg-accent-violet/25 text-accent-violet text-[11px] font-mono font-medium border border-accent-violet/30 transition-colors"
+                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-accent-secondary/15 hover:bg-accent-secondary/25 text-accent-secondary text-[11px] font-mono font-medium border border-accent-secondary/30 transition-colors"
                     >
                       <Play className="w-3 h-3" />
                       <span>Launch</span>
@@ -295,7 +295,7 @@ export const ProfilesModal: React.FC<ProfilesModalProps> = ({
 
                     <button
                       onClick={() => handleDelete(p.id)}
-                      className="p-1 text-fg-dim hover:text-accent-rose rounded hover:bg-bg-hover transition-colors"
+                      className="p-1 text-fg-dim hover:text-accent-error rounded hover:bg-bg-hover transition-colors"
                       title="Delete Profile"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

@@ -15,7 +15,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
   const sections = [
     {
       title: 'Tiling, Moving & Snapping',
-      icon: <Layout className="w-3.5 h-3.5 text-accent-cyan" />,
+      icon: <Layout className="w-3.5 h-3.5 text-accent-primary" />,
       shortcuts: [
         { keys: ['Drag Header'], desc: 'Drag to move & snap into places (edges, halves, swap)' },
         { keys: ['Alt', 'Shift', '← / →'], desc: 'Move / Swap active window left or right' },
@@ -32,7 +32,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
     },
     {
       title: 'Projects & Workspaces',
-      icon: <Layers className="w-3.5 h-3.5 text-accent-violet" />,
+      icon: <Layers className="w-3.5 h-3.5 text-accent-secondary" />,
       shortcuts: [
         { keys: ['Ctrl', 'B'], desc: 'Toggle left project manager sidebar' },
         { keys: ['Alt', 'O'], desc: 'Create new project in new directory (Scaffolding)' },
@@ -44,7 +44,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
     },
     {
       title: 'Omni-Tools & Agent Multi-Cast',
-      icon: <Terminal className="w-3.5 h-3.5 text-accent-emerald" />,
+      icon: <Terminal className="w-3.5 h-3.5 text-accent-success" />,
       shortcuts: [
         { keys: ['Ctrl', 'K'], desc: 'Open Command Palette' },
         { keys: ['Ctrl', 'Shift', 'B'], desc: 'Multi-Cast broadcast input to all panes' },
@@ -71,7 +71,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-5 h-12 border-b border-border-subtle bg-bg-card">
           <div className="flex items-center gap-2">
-            <Keyboard className="w-4 h-4 text-accent-cyan" />
+            <Keyboard className="w-4 h-4 text-accent-primary" />
             <h3 className="text-xs font-semibold text-fg-primary font-mono">
               Keyboard Shortcuts Reference
             </h3>

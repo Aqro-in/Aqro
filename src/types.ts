@@ -95,3 +95,39 @@ export interface Workspace {
   activePaneId: string | null;
 }
 
+// ── Phase 2: Multi-Step Project Wizard ──
+
+export interface AgentWindowConfig {
+  agent: AgentType;
+  count: number; // 0–5
+}
+
+export type TemplateType = 'empty' | 'react-vite' | 'node-ts' | 'python-fastapi';
+
+export interface NewProjectWizardState {
+  // Step 1
+  name: string;
+  path: string;
+  // Step 2
+  template: TemplateType;
+  // Step 3
+  agentWindows: Record<AgentType, number>;
+  // Step 4
+  skills: string[];
+  attachedPromptIds: string[];
+}
+
+// ── Phase 3: Prompt Vault ──
+
+export interface SavedPrompt {
+  id: string;
+  title: string;
+  category: string;
+  content: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type PromptCategory = 'debugging' | 'architecture' | 'testing' | 'security' | 'performance' | 'custom';
+

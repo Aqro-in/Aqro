@@ -38,12 +38,12 @@ export const DiffModal: React.FC<DiffModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-4 h-12 border-b border-border-subtle bg-bg-card">
           <div className="flex items-center gap-2 min-w-0">
-            <FileText className="w-4 h-4 text-accent-cyan flex-shrink-0" />
+            <FileText className="w-4 h-4 text-accent-primary flex-shrink-0" />
             <span className="text-xs font-semibold text-fg-primary font-mono truncate">{filePath}</span>
             <span
               className={`text-[10px] px-1.5 py-0.2 rounded font-mono font-medium ${
                 isStaged
-                  ? 'bg-accent-emerald/10 text-accent-emerald border border-accent-emerald/30'
+                  ? 'bg-accent-success/10 text-accent-success border border-accent-success/30'
                   : 'bg-accent-amber/10 text-accent-amber border border-accent-amber/30'
               }`}
             >
@@ -64,14 +64,14 @@ export const DiffModal: React.FC<DiffModalProps> = ({
               <>
                 <button
                   onClick={onStage}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-emerald/15 hover:bg-accent-emerald/25 border border-accent-emerald/30 text-accent-emerald text-xs font-mono transition-colors"
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-success/15 hover:bg-accent-success/25 border border-accent-success/30 text-accent-success text-xs font-mono transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Stage</span>
                 </button>
                 <button
                   onClick={onDiscard}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-rose/15 hover:bg-accent-rose/25 border border-accent-rose/30 text-accent-rose text-xs font-mono transition-colors"
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-error/15 hover:bg-accent-error/25 border border-accent-error/30 text-accent-error text-xs font-mono transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Discard</span>
@@ -98,14 +98,14 @@ export const DiffModal: React.FC<DiffModalProps> = ({
               let bgClass = '';
 
               if (line.startsWith('+') && !line.startsWith('+++')) {
-                lineClass = 'text-accent-emerald';
-                bgClass = 'bg-accent-emerald/10 border-l-2 border-accent-emerald pl-2';
+                lineClass = 'text-accent-success';
+                bgClass = 'bg-accent-success/10 border-l-2 border-accent-success pl-2';
               } else if (line.startsWith('-') && !line.startsWith('---')) {
-                lineClass = 'text-accent-rose';
-                bgClass = 'bg-accent-rose/10 border-l-2 border-accent-rose pl-2';
+                lineClass = 'text-accent-error';
+                bgClass = 'bg-accent-error/10 border-l-2 border-accent-error pl-2';
               } else if (line.startsWith('@@')) {
-                lineClass = 'text-accent-cyan font-bold';
-                bgClass = 'bg-accent-cyan/10 py-0.5 pl-2';
+                lineClass = 'text-accent-primary font-bold';
+                bgClass = 'bg-accent-primary/10 py-0.5 pl-2';
               }
 
               return (
