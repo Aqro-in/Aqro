@@ -1,14 +1,18 @@
 pub mod agents;
+pub mod audit;
 pub mod git;
+pub mod policy;
 pub mod profiles;
 pub mod projects;
 pub mod prompts;
 pub mod pty;
+pub mod session_store;
 pub mod skills;
 pub mod tasks;
 
 use std::fs;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 
 pub fn aqro_home() -> PathBuf {
@@ -40,28 +44,78 @@ pub fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-/// Atomic temp-file + rename persistence to prevent JSON corruption on crash/power loss
+/// Atomic temp-file + sync + rename persistence to prevent JSON corruption on crash/power loss
 pub fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(p) = parent {
+        fs::create_dir_all(p).map_err(|e| format!("Failed creating parent directory: {e}"))?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp, content).map_err(|e| format!("Failed writing temp file: {e}"))?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        // Fallback if target is locked momentarily on Windows
-        let res = fs::write(path, content).map_err(|we| format!("Rename ({e}) & write ({we}) failed"));
-        let _ = fs::remove_file(&tmp);
-        return res;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "Invalid target file path".to_string())?
+        .to_string_lossy();
+    let tmp_name = format!(".{file_name}.tmp.{}", uuid::Uuid::new_v4().simple());
+    let tmp = match parent {
+        Some(p) => p.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    };
+
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("Failed creating temp file: {e}"))?;
+        if let Err(e) = f.write_all(content).and_then(|_| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed writing temp file: {e}"));
+        }
     }
-    Ok(())
+
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(12 * (attempt as u64 + 1)));
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!(
+        "Atomic rename failed: {}",
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
-/// Preserves corrupted config files as `.corrupt.bak` before re-seeding defaults
+/// Preserves corrupted config files with full filename + Unix timestamp `.corrupt.<ts>.bak`
 pub fn backup_corrupt_file(path: &Path) {
-    if path.exists() {
-        let bak = path.with_extension("json.corrupt.bak");
-        let _ = fs::copy(path, bak);
+    if !path.exists() {
+        return;
     }
+    let Some(file_name) = path.file_name() else {
+        return;
+    };
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let ts = chrono::Utc::now().timestamp();
+    let primary_name = format!("{}.corrupt.{ts}.bak", file_name.to_string_lossy());
+    let mut bak = match parent {
+        Some(p) => p.join(&primary_name),
+        None => PathBuf::from(&primary_name),
+    };
+    if bak.exists() {
+        let uid = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let alt_name = format!("{}.corrupt.{ts}-{uid}.bak", file_name.to_string_lossy());
+        bak = match parent {
+            Some(p) => p.join(alt_name),
+            None => PathBuf::from(alt_name),
+        };
+    }
+    let _ = fs::copy(path, bak);
 }
 
 /// Resolves trusted Windows System32 executables to prevent CWD/PATH binary hijacking
@@ -91,16 +145,39 @@ pub fn system32_exe(name: &str) -> String {
     name.to_string()
 }
 
+/// Validates that a resolved socket address targets a public routable IP (SSRF protection)
+pub fn validate_socket_addr_public(addr: &SocketAddr) -> Result<(), String> {
+    let ip = addr.ip();
+    if is_non_public_ip(ip) {
+        return Err(format!(
+            "Blocked host resolving to private/internal IP {ip} (SSRF protection)"
+        ));
+    }
+    Ok(())
+}
+
 /// Strict SSRF Validator: Enforces `https://` only and blocks loopback, link-local, RFC1918 private, and metadata IPs
 pub fn validate_public_https_url(raw_url: &str) -> Result<String, String> {
     let trimmed = raw_url.trim();
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid URL characters".to_string());
+    }
     if !trimmed.starts_with("https://") {
         return Err("Security policy: Only https:// skill URLs are permitted".to_string());
     }
 
     let after_scheme = &trimmed["https://".len()..];
-    let authority = after_scheme.split('/').next().unwrap_or("");
+    let authority = after_scheme
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
+        return Err("Invalid URL host".to_string());
+    }
+    if after_scheme
+        .get(authority.len()..)
+        .is_some_and(|rest| rest.starts_with('\\'))
+    {
         return Err("Invalid URL host".to_string());
     }
 
@@ -109,22 +186,41 @@ pub fn validate_public_https_url(raw_url: &str) -> Result<String, String> {
         let (h, rest) = stripped
             .split_once(']')
             .ok_or_else(|| "Invalid IPv6 host".to_string())?;
-        let p = rest
-            .strip_prefix(':')
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(443);
+        let p = if rest.is_empty() {
+            443
+        } else if let Some(p_str) = rest.strip_prefix(':') {
+            let parsed = p_str
+                .parse::<u16>()
+                .map_err(|_| "Invalid URL port".to_string())?;
+            if parsed == 0 {
+                return Err("Invalid URL port".to_string());
+            }
+            parsed
+        } else {
+            return Err("Invalid IPv6 host".to_string());
+        };
         (h, p)
+    } else if authority.contains('[') || authority.contains(']') {
+        return Err("Invalid URL host".to_string());
     } else if let Some((h, p_str)) = authority.rsplit_once(':') {
         let p = p_str
             .parse::<u16>()
             .map_err(|_| "Invalid URL port".to_string())?;
+        if p == 0 {
+            return Err("Invalid URL port".to_string());
+        }
         (h, p)
     } else {
         (authority, 443)
     };
 
-    let lower_host = host.to_lowercase();
-    if lower_host == "localhost"
+    if host.is_empty() {
+        return Err("Invalid URL host".to_string());
+    }
+
+    let lower_host = host.trim_end_matches('.').to_lowercase();
+    if lower_host.is_empty()
+        || lower_host == "localhost"
         || lower_host.ends_with(".localhost")
         || lower_host.ends_with(".local")
         || lower_host.ends_with(".internal")
@@ -134,9 +230,7 @@ pub fn validate_public_https_url(raw_url: &str) -> Result<String, String> {
 
     // If host parses directly as an IP, validate immediately before any DNS lookup
     if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_non_public_ip(ip) {
-            return Err(format!("Blocked non-public IP {ip} (SSRF protection)"));
-        }
+        validate_socket_addr_public(&SocketAddr::new(ip, port))?;
         return Ok(trimmed.to_string());
     }
 
@@ -150,12 +244,7 @@ pub fn validate_public_https_url(raw_url: &str) -> Result<String, String> {
     }
 
     for sock in addrs {
-        if is_non_public_ip(sock.ip()) {
-            return Err(format!(
-                "Blocked host resolving to private/internal IP {} (SSRF protection)",
-                sock.ip()
-            ));
-        }
+        validate_socket_addr_public(&sock)?;
     }
 
     Ok(trimmed.to_string())
@@ -171,17 +260,30 @@ pub fn is_non_public_ip(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_documentation()
                 || v4.is_unspecified()
+                || v4.is_multicast()
                 || oct[0] == 0
                 || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 0b0100_0000) // CGNAT 100.64.0.0/10
                 || (oct[0] == 169 && oct[1] == 254) // Cloud metadata 169.254.169.254
+                || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0) // 192.0.0.0/24 IETF protocol assignments
+                || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // 198.18.0.0/15 benchmarking
+                || oct[0] >= 240 // 240.0.0.0/4 reserved
         }
         IpAddr::V6(v6) => {
+            let segs = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // Unique local fc00::/7
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
-                || v6.to_ipv4_mapped().map(IpAddr::V4).map(is_non_public_ip).unwrap_or(false)
+                || (segs[0] & 0xfe00) == 0xfc00 // Unique local fc00::/7
+                || (segs[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                || (segs[0] & 0xffc0) == 0xfec0 // Deprecated site-local fec0::/10
+                || (segs[0] == 0x2001 && segs[1] == 0x0db8) // Documentation 2001:db8::/32
+                || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0) // Discard 100::/64
+                || segs[..6] == [0, 0, 0, 0, 0, 0] // Deprecated IPv4-compatible ::/96 (e.g. ::127.0.0.1)
+                || v6
+                    .to_ipv4_mapped()
+                    .map(IpAddr::V4)
+                    .map(is_non_public_ip)
+                    .unwrap_or(false)
         }
     }
 }

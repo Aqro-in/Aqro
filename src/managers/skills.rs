@@ -1,6 +1,9 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, RwLock};
@@ -8,10 +11,112 @@ use std::time::Duration;
 
 use crate::managers::{
     apply_no_window, aqro_home, atomic_write, sanitize_slug, validate_public_https_url,
+    validate_socket_addr_public,
 };
 use crate::types::{
     AgentType, MarketplaceSkill, SavedPrompt, Skill, SkillSource, TemplateType,
 };
+
+const MAX_REMOTE_SKILL_BYTES: usize = 512 * 1024;
+const MAX_HASHED_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
+
+pub const SKILL_ECOSYSTEMS: [(&'static str, AgentType); 7] = [
+    (".agents", AgentType::Agy),
+    (".claude", AgentType::Claude),
+    (".opencode", AgentType::OpenCode),
+    (".hermes", AgentType::Hermes),
+    (".codex", AgentType::Codex),
+    (".gemini", AgentType::Gemini),
+    (".aider", AgentType::Aider),
+];
+
+pub fn ecosystem_root_for_agent(agent: AgentType) -> &'static str {
+    match agent {
+        AgentType::Agy | AgentType::Custom => ".agents",
+        AgentType::Claude => ".claude",
+        AgentType::OpenCode => ".opencode",
+        AgentType::Hermes => ".hermes",
+        AgentType::Codex => ".codex",
+        AgentType::Gemini => ".gemini",
+        AgentType::Aider => ".aider",
+    }
+}
+
+/// Heuristic token estimator (~4 chars per token) for skill context budget badges.
+pub fn estimate_tokens(text: &str) -> usize {
+    if text.trim().is_empty() {
+        return 0;
+    }
+    text.chars().count().div_ceil(4).max(1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillSyncRecord {
+    pub slug: String,
+    pub vault_hash: Option<String>,
+    pub ecosystem_hashes: Vec<(&'static str, Option<String>)>,
+    pub in_sync: bool,
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn compute_skill_folder_hash(folder: &Path) -> Option<String> {
+    if !folder.is_dir() || is_symlink_path(folder) {
+        return None;
+    }
+    let md_path = folder.join("SKILL.md");
+    if !md_path.is_file() || is_symlink_path(&md_path) {
+        return None;
+    }
+
+    let mut files = Vec::new();
+    collect_skill_files_recursive(folder, folder, &mut files);
+    files.sort();
+    if files.is_empty() {
+        return None;
+    }
+
+    let mut hasher = Sha256::new();
+    for rel in files {
+        let full = folder.join(&rel);
+        if is_symlink_path(&full) || !full.is_file() {
+            continue;
+        }
+        let Ok(file) = fs::File::open(&full) else {
+            return None;
+        };
+        let mut buf = Vec::new();
+        if file
+            .take((MAX_HASHED_SKILL_FILE_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            return None;
+        }
+        if buf.len() > MAX_HASHED_SKILL_FILE_BYTES {
+            buf.truncate(MAX_HASHED_SKILL_FILE_BYTES);
+        }
+
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        if rel.to_ascii_lowercase().ends_with(".md") {
+            let normalized: Vec<u8> = buf.into_iter().filter(|&b| b != b'\r').collect();
+            hasher.update((normalized.len() as u64).to_le_bytes());
+            hasher.update(&normalized);
+        } else {
+            hasher.update((buf.len() as u64).to_le_bytes());
+            hasher.update(&buf);
+        }
+    }
+    Some(hex_encode(&hasher.finalize()))
+}
 
 fn is_symlink_path(p: &Path) -> bool {
     fs::symlink_metadata(p)
@@ -20,7 +125,7 @@ fn is_symlink_path(p: &Path) -> bool {
 }
 
 fn is_reserved_windows_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let stem = name.split('.').next().unwrap_or(name).trim().to_ascii_uppercase();
     matches!(
         stem.as_str(),
         "CON"
@@ -48,12 +153,22 @@ fn is_reserved_windows_name(name: &str) -> bool {
     )
 }
 
+fn is_safe_single_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+        && !is_reserved_windows_name(name)
+}
+
 fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+        .replace('{', "&#123;")
+        .replace('}', "&#125;")
 }
 
 fn escape_code_literal(s: &str) -> String {
@@ -65,6 +180,99 @@ fn escape_code_literal(s: &str) -> String {
         .replace('\'', "\\'")
 }
 
+fn strip_verbatim_prefix(p: &Path) -> String {
+    let s = p.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    s
+}
+
+fn collect_skill_files_recursive(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ep = entry.path();
+        if is_symlink_path(&ep) {
+            continue;
+        }
+        if let Ok(ft) = entry.file_type() {
+            if ft.is_dir() {
+                collect_skill_files_recursive(root, &ep, out);
+            } else if ft.is_file() {
+                if let Ok(rel) = ep.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+}
+
+fn copy_skill_dir_recursive(
+    src_dir: &Path,
+    dst_dir: &Path,
+    canon_src_root: &Path,
+    canon_dst_root: &Path,
+) -> Result<(), String> {
+    let entries = fs::read_dir(src_dir)
+        .map_err(|e| format!("Failed reading skill directory '{}': {e}", src_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed iterating skill entry: {e}"))?;
+        let ep = entry.path();
+        if is_symlink_path(&ep) {
+            continue;
+        }
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("Failed checking file type for '{}': {e}", ep.display()))?;
+        let dst_child = dst_dir.join(entry.file_name());
+        if dst_child.exists() && is_symlink_path(&dst_child) {
+            return Err(format!(
+                "Refusing to overwrite symlinked target '{}'",
+                dst_child.display()
+            ));
+        }
+
+        if ft.is_dir() {
+            let canon_sub_src = ep
+                .canonicalize()
+                .map_err(|e| format!("Failed resolving skill subdir '{}': {e}", ep.display()))?;
+            if !canon_sub_src.starts_with(canon_src_root) {
+                return Err("Skill subdirectory escaped skill root".to_string());
+            }
+            fs::create_dir_all(&dst_child).map_err(|e| {
+                format!(
+                    "Failed creating target subdirectory '{}': {e}",
+                    dst_child.display()
+                )
+            })?;
+            let canon_sub_dst = dst_child
+                .canonicalize()
+                .map_err(|e| format!("Failed verifying target subdir '{}': {e}", dst_child.display()))?;
+            if !canon_sub_dst.starts_with(canon_dst_root) {
+                return Err("Target skill subdirectory escaped project root".to_string());
+            }
+            copy_skill_dir_recursive(&ep, &dst_child, canon_src_root, canon_dst_root)?;
+        } else if ft.is_file() {
+            fs::copy(&ep, &dst_child).map_err(|e| {
+                format!(
+                    "Failed copying skill file '{}' to '{}': {e}",
+                    ep.display(),
+                    dst_child.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SkillLibrary {
     skills_dir: PathBuf,
@@ -72,6 +280,7 @@ pub struct SkillLibrary {
 }
 
 impl SkillLibrary {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::with_dir(aqro_home().join("skills"))
     }
@@ -88,6 +297,37 @@ impl SkillLibrary {
         if let Ok(mut guard) = self.installed_cache.write() {
             *guard = None;
         }
+    }
+
+    fn resolve_existing_skill_folder(&self, name: &str) -> Option<(String, PathBuf)> {
+        let canon_base = self.skills_dir.canonicalize().ok()?;
+        let trimmed = name.trim();
+        let candidates = if is_safe_single_component(trimmed) {
+            let slug = sanitize_slug(trimmed);
+            if slug == trimmed {
+                vec![trimmed.to_string()]
+            } else {
+                vec![trimmed.to_string(), slug]
+            }
+        } else {
+            vec![sanitize_slug(trimmed)]
+        };
+
+        for cand in candidates {
+            if !is_safe_single_component(&cand) {
+                continue;
+            }
+            let folder = self.skills_dir.join(&cand);
+            if !folder.is_dir() || is_symlink_path(&folder) {
+                continue;
+            }
+            if let Ok(canon_target) = folder.canonicalize() {
+                if canon_target.starts_with(&canon_base) && canon_target != canon_base {
+                    return Some((cand, folder));
+                }
+            }
+        }
+        None
     }
 
     pub fn list_installed(&self) -> Vec<Skill> {
@@ -115,7 +355,7 @@ impl SkillLibrary {
                 }
             }
         }
-        skills.sort_by(|a, b| a.name.cmp(&b.name));
+        skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
         if let Ok(mut guard) = self.installed_cache.write() {
             *guard = Some(skills.clone());
@@ -124,11 +364,7 @@ impl SkillLibrary {
     }
 
     pub fn get_skill(&self, name: &str) -> Option<Skill> {
-        let safe = sanitize_slug(name);
-        let folder = self.skills_dir.join(&safe);
-        if is_symlink_path(&folder) {
-            return None;
-        }
+        let (resolved_name, folder) = self.resolve_existing_skill_folder(name)?;
         let md_path = folder.join("SKILL.md");
         if is_symlink_path(&md_path) || !md_path.is_file() {
             return None;
@@ -138,19 +374,18 @@ impl SkillLibrary {
             return None;
         }
         let raw = fs::read_to_string(&md_path).ok()?;
-        let parsed = parse_skill_markdown(&raw, &safe);
-        let files = fs::read_dir(&folder)
+        let parsed = parse_skill_markdown(&raw, &resolved_name);
+        let mut files = Vec::new();
+        collect_skill_files_recursive(&folder, &folder, &mut files);
+        files.sort();
+        let updated_at = meta
+            .modified()
             .ok()
-            .map(|rd| {
-                rd.flatten()
-                    .filter(|f| !is_symlink_path(&f.path()))
-                    .map(|f| f.file_name().to_string_lossy().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map(|st| DateTime::<Utc>::from(st).to_rfc3339())
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
 
         Some(Skill {
-            name: safe,
+            name: resolved_name,
             title: parsed.title,
             description: parsed.description,
             trigger_conditions: parsed.triggers,
@@ -158,8 +393,8 @@ impl SkillLibrary {
             content: parsed.body,
             files,
             tags: parsed.tags,
-            updated_at: Utc::now().to_rfc3339(),
-            source: None,
+            updated_at,
+            source: parsed.source,
         })
     }
 
@@ -173,6 +408,37 @@ impl SkillLibrary {
         content: &str,
     ) -> Result<Skill, String> {
         let safe = sanitize_slug(name);
+        let preserved_source = self.get_skill(&safe).and_then(|s| s.source);
+        self.save_skill_with_source(
+            name,
+            title,
+            description,
+            triggers,
+            tags,
+            content,
+            preserved_source,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_skill_with_source(
+        &self,
+        name: &str,
+        title: &str,
+        description: &str,
+        triggers: &[String],
+        tags: &[String],
+        content: &str,
+        source: Option<SkillSource>,
+    ) -> Result<Skill, String> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() || !trimmed_name.chars().any(|c| c.is_ascii_alphanumeric()) {
+            return Err("Skill slug name must contain alphanumeric characters".to_string());
+        }
+        let safe = sanitize_slug(trimmed_name);
+        if is_reserved_windows_name(&safe) {
+            return Err(format!("Skill name '{safe}' is a reserved system device name"));
+        }
         let folder = self.skills_dir.join(&safe);
         if folder.exists() && is_symlink_path(&folder) {
             return Err("Refusing to write into symlinked skill directory".to_string());
@@ -195,6 +461,7 @@ impl SkillLibrary {
             triggers,
             tags,
             content,
+            source,
         );
         atomic_write(&md_path, md.as_bytes())?;
         self.invalidate_cache();
@@ -204,11 +471,9 @@ impl SkillLibrary {
 
     /// Safe bounded skill deletion (prevents symlink & path traversal outside ~/.aqro/skills)
     pub fn delete_skill(&self, name: &str) -> bool {
-        let safe = sanitize_slug(name);
-        let folder = self.skills_dir.join(&safe);
-        if !folder.exists() || is_symlink_path(&folder) {
+        let Some((_, folder)) = self.resolve_existing_skill_folder(name) else {
             return false;
-        }
+        };
         if let (Ok(canon_base), Ok(canon_target)) =
             (self.skills_dir.canonicalize(), folder.canonicalize())
         {
@@ -270,35 +535,59 @@ impl SkillLibrary {
             })
             .ok_or_else(|| format!("Marketplace skill '{id_or_name}' not found"))?;
 
-        self.save_skill(
+        self.save_skill_with_source(
             &item.name,
             &item.title,
             &item.description,
             &item.trigger_conditions,
             &item.tags,
             &item.content,
+            Some(item.source),
         )
     }
 
-    /// Hardened URL Skill Importer: HTTPS-only, SSRF private/loopback IP block, 0 redirects, 8s timeout, 512KB cap
+    /// Hardened URL Skill Importer: HTTPS-only, pinning custom DNS resolver against TOCTOU rebinding,
+    /// 0 redirects, 15s total deadline, strict UTF-8, and hard 512KB limit (no silent truncation).
     pub fn import_from_url(&self, raw_url: &str) -> Result<Skill, String> {
         let mut candidate = raw_url.trim().to_string();
-        if candidate.starts_with("https://github.com/") && candidate.contains("/blob/") {
-            candidate = candidate
-                .replacen(
-                    "https://github.com/",
-                    "https://raw.githubusercontent.com/",
-                    1,
-                )
-                .replacen("/blob/", "/", 1);
+        if let Some(rest) = candidate.strip_prefix("https://github.com/") {
+            let parts: Vec<&str> = rest.splitn(4, '/').collect();
+            if parts.len() == 4
+                && !parts[0].is_empty()
+                && !parts[1].is_empty()
+                && parts[2] == "blob"
+                && !parts[3].is_empty()
+            {
+                candidate = format!(
+                    "https://raw.githubusercontent.com/{}/{}/{}",
+                    parts[0], parts[1], parts[3]
+                );
+            }
         }
 
         let validated_url = validate_public_https_url(&candidate)?;
 
         let agent = ureq::AgentBuilder::new()
+            .https_only(true)
             .redirects(0)
             .timeout_connect(Duration::from_secs(6))
             .timeout_read(Duration::from_secs(8))
+            .timeout(Duration::from_secs(15))
+            .resolver(|netloc: &str| {
+                let addrs: Vec<_> = netloc.to_socket_addrs()?.collect();
+                if addrs.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Host resolved to zero addresses",
+                    ));
+                }
+                for addr in &addrs {
+                    validate_socket_addr_public(addr).map_err(|msg| {
+                        std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg)
+                    })?;
+                }
+                Ok(addrs)
+            })
             .build();
 
         let resp = agent
@@ -315,22 +604,40 @@ impl SkillLibrary {
 
         let mut buf = Vec::new();
         resp.into_reader()
-            .take(512 * 1024)
+            .take((MAX_REMOTE_SKILL_BYTES + 1) as u64)
             .read_to_end(&mut buf)
             .map_err(|e| format!("Failed reading response body: {e}"))?;
 
-        let markdown = String::from_utf8_lossy(&buf).to_string();
+        if buf.len() > MAX_REMOTE_SKILL_BYTES {
+            return Err("Remote skill file exceeds 512 KB limit".to_string());
+        }
+
+        let markdown = std::str::from_utf8(&buf)
+            .map_err(|_| "Remote file is not valid UTF-8 Markdown text".to_string())?
+            .to_string();
+        if markdown.contains('\0') {
+            return Err("Remote file appears to be binary (contains NUL bytes)".to_string());
+        }
         if markdown.trim().is_empty() {
             return Err("Remote Markdown file is empty".to_string());
         }
 
-        let path_part = validated_url.split('?').next().unwrap_or(&validated_url);
-        let fallback_name = path_part
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .next_back()
-            .unwrap_or("imported-skill")
-            .trim_end_matches(".md");
+        let path_part = validated_url.split(['?', '#']).next().unwrap_or(&validated_url);
+        let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
+        let last_seg = segments.last().copied().unwrap_or("");
+        let fallback_name = if last_seg.eq_ignore_ascii_case("SKILL.md") && segments.len() >= 4 {
+            segments[segments.len() - 2]
+        } else {
+            let trimmed = last_seg
+                .strip_suffix(".md")
+                .or_else(|| last_seg.strip_suffix(".MD"))
+                .unwrap_or(last_seg);
+            if trimmed.is_empty() || segments.len() <= 2 {
+                "imported-skill"
+            } else {
+                trimmed
+            }
+        };
 
         let parsed = parse_skill_markdown(&markdown, fallback_name);
         let tags = if parsed.tags.is_empty() {
@@ -339,7 +646,7 @@ impl SkillLibrary {
             parsed.tags
         };
 
-        self.save_skill(
+        self.save_skill_with_source(
             &parsed.name,
             &parsed.title,
             if parsed.description.is_empty() {
@@ -350,10 +657,11 @@ impl SkillLibrary {
             &parsed.triggers,
             &tags,
             &parsed.body,
+            parsed.source.or(Some(SkillSource::Opensource)),
         )
     }
 
-    /// Injects a skill into a target project for a specific agent ecosystem with symlink traversal checks
+    /// Injects a skill into a target project for a specific agent ecosystem with recursive copy & symlink traversal checks
     pub fn inject_to_project(
         &self,
         project_path: &str,
@@ -363,17 +671,19 @@ impl SkillLibrary {
         let skill = self
             .get_skill(skill_name)
             .ok_or_else(|| format!("Skill '{skill_name}' not found"))?;
+        if !is_safe_single_component(&skill.name) {
+            return Err(format!("Unsafe skill folder name '{}'", skill.name));
+        }
+
         let proj = Path::new(project_path);
         if !proj.is_dir() || is_symlink_path(proj) {
             return Err("Target project directory does not exist or is a symlink".to_string());
         }
+        let canon_proj = proj
+            .canonicalize()
+            .map_err(|e| format!("Failed resolving target project path: {e}"))?;
 
-        let ecosystem_root = match agent {
-            AgentType::Agy | AgentType::Custom => ".agents",
-            AgentType::Claude => ".claude",
-            AgentType::OpenCode => ".opencode",
-            AgentType::Hermes => ".hermes",
-        };
+        let ecosystem_root = ecosystem_root_for_agent(agent);
 
         let eco_dir = proj.join(ecosystem_root);
         let skills_root = eco_dir.join("skills");
@@ -385,21 +695,198 @@ impl SkillLibrary {
         }
 
         fs::create_dir_all(&dst_dir).map_err(|e| e.to_string())?;
+        let canon_dst = dst_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed verifying injected skill folder: {e}"))?;
+        if !canon_dst.starts_with(&canon_proj) || canon_dst == canon_proj {
+            return Err("Injected skill path escaped target project root".to_string());
+        }
 
         let src_dir = Path::new(&skill.path);
-        if let Ok(entries) = fs::read_dir(src_dir) {
+        let canon_src = src_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed resolving source skill folder: {e}"))?;
+        copy_skill_dir_recursive(src_dir, &dst_dir, &canon_src, &canon_dst)
+    }
+
+    /// Scans all 7 agent ecosystems inside `project_path` and compares hashes against the global vault.
+    pub fn scan_project_skills(&self, project_path: &str) -> Vec<SkillSyncRecord> {
+        let proj = Path::new(project_path);
+        if !proj.is_dir() || is_symlink_path(proj) {
+            return Vec::new();
+        }
+        let Ok(canon_proj) = proj.canonicalize() else {
+            return Vec::new();
+        };
+
+        let mut slugs: BTreeSet<String> = BTreeSet::new();
+        for (eco_root, _) in SKILL_ECOSYSTEMS {
+            let eco_dir = proj.join(eco_root);
+            let skills_dir = eco_dir.join("skills");
+            if is_symlink_path(&eco_dir) || is_symlink_path(&skills_dir) || !skills_dir.is_dir() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&skills_dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
-                let ep = entry.path();
-                if is_symlink_path(&ep) {
+                let p = entry.path();
+                if is_symlink_path(&p) || !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                     continue;
                 }
-                if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                    let dst_file = dst_dir.join(entry.file_name());
-                    if !is_symlink_path(&dst_file) {
-                        let _ = fs::copy(ep, dst_file);
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !is_safe_single_component(&name) {
+                    continue;
+                }
+                let md = p.join("SKILL.md");
+                if !md.is_file() || is_symlink_path(&md) {
+                    continue;
+                }
+                if let Ok(canon_skill) = p.canonicalize() {
+                    if canon_skill.starts_with(&canon_proj) && canon_skill != canon_proj {
+                        slugs.insert(name);
                     }
                 }
             }
+        }
+
+        let mut records: Vec<SkillSyncRecord> = slugs
+            .into_iter()
+            .map(|slug| {
+                let vault_hash = self
+                    .resolve_existing_skill_folder(&slug)
+                    .and_then(|(_, folder)| compute_skill_folder_hash(&folder));
+
+                let mut ecosystem_hashes = Vec::with_capacity(SKILL_ECOSYSTEMS.len());
+                for (eco_root, _) in SKILL_ECOSYSTEMS {
+                    let eco_skill_dir = proj.join(eco_root).join("skills").join(&slug);
+                    let hash = if eco_skill_dir
+                        .canonicalize()
+                        .ok()
+                        .is_some_and(|c| c.starts_with(&canon_proj) && c != canon_proj)
+                    {
+                        compute_skill_folder_hash(&eco_skill_dir)
+                    } else {
+                        None
+                    };
+                    ecosystem_hashes.push((eco_root, hash));
+                }
+
+                let present_hashes: Vec<&String> = ecosystem_hashes
+                    .iter()
+                    .filter_map(|(_, h)| h.as_ref())
+                    .collect();
+                let in_sync = match &vault_hash {
+                    Some(vh) => !present_hashes.is_empty() && present_hashes.iter().all(|h| *h == vh),
+                    None => false,
+                };
+
+                SkillSyncRecord {
+                    slug,
+                    vault_hash,
+                    ecosystem_hashes,
+                    in_sync,
+                }
+            })
+            .collect();
+
+        records.sort_by(|a, b| a.slug.to_lowercase().cmp(&b.slug.to_lowercase()));
+        records
+    }
+
+    /// Imports a project-local skill folder (including subdirectories) into `~/.aqro/skills/<slug>`.
+    pub fn import_project_skill_to_vault(
+        &self,
+        project_path: &str,
+        slug: &str,
+    ) -> Result<Skill, String> {
+        let trimmed = slug.trim();
+        if !is_safe_single_component(trimmed) {
+            return Err(format!("Unsafe skill slug '{slug}'"));
+        }
+        let proj = Path::new(project_path);
+        if !proj.is_dir() || is_symlink_path(proj) {
+            return Err("Target project directory does not exist or is a symlink".to_string());
+        }
+        let canon_proj = proj
+            .canonicalize()
+            .map_err(|e| format!("Failed resolving target project path: {e}"))?;
+
+        let mut best_src: Option<(std::time::SystemTime, PathBuf)> = None;
+        for (eco_root, _) in SKILL_ECOSYSTEMS {
+            let cand = proj.join(eco_root).join("skills").join(trimmed);
+            let md = cand.join("SKILL.md");
+            if is_symlink_path(&cand) || is_symlink_path(&md) || !md.is_file() {
+                continue;
+            }
+            let Ok(canon_cand) = cand.canonicalize() else {
+                continue;
+            };
+            if !canon_cand.starts_with(&canon_proj) || canon_cand == canon_proj {
+                continue;
+            }
+            let mtime = fs::metadata(&md)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let replace = best_src
+                .as_ref()
+                .map(|(best_t, _)| mtime > *best_t)
+                .unwrap_or(true);
+            if replace {
+                best_src = Some((mtime, cand));
+            }
+        }
+
+        let (_, src_dir) = best_src.ok_or_else(|| {
+            format!(
+                "Skill '{trimmed}' not found in any project ecosystem directory under '{}'",
+                proj.display()
+            )
+        })?;
+        let canon_src = src_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed resolving source project skill: {e}"))?;
+
+        let _ = fs::create_dir_all(&self.skills_dir);
+        let canon_vault = self
+            .skills_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed resolving vault skills directory: {e}"))?;
+        let dst_dir = self.skills_dir.join(trimmed);
+        if dst_dir.exists() && is_symlink_path(&dst_dir) {
+            return Err("Refusing to write into symlinked vault skill directory".to_string());
+        }
+        fs::create_dir_all(&dst_dir).map_err(|e| e.to_string())?;
+        let canon_dst = dst_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed verifying vault skill directory: {e}"))?;
+        if !canon_dst.starts_with(&canon_vault) || canon_dst == canon_vault {
+            return Err("Vault skill path escaped vault root".to_string());
+        }
+
+        if canon_src != canon_dst {
+            copy_skill_dir_recursive(&src_dir, &dst_dir, &canon_src, &canon_dst)?;
+        }
+        self.invalidate_cache();
+        self.get_skill(trimmed)
+            .ok_or_else(|| format!("Imported skill '{trimmed}' could not be loaded"))
+    }
+
+    /// Synchronizes `slug` across `targets` inside `project_path`, importing from the project if absent from the vault.
+    pub fn sync_skill_across_ecosystems(
+        &mut self,
+        project_path: &str,
+        slug: &str,
+        targets: &[AgentType],
+    ) -> Result<(), String> {
+        if targets.is_empty() {
+            return Err("No target agent ecosystems selected for sync".to_string());
+        }
+        if self.get_skill(slug).is_none() {
+            self.import_project_skill_to_vault(project_path, slug)?;
+        }
+        for &ag in targets {
+            self.inject_to_project(project_path, slug, ag)?;
         }
         Ok(())
     }
@@ -414,7 +901,9 @@ impl SkillLibrary {
         agents: &[AgentType],
         attached_prompts: &[SavedPrompt],
     ) -> Result<String, String> {
-        let clean_name = project_name.trim().trim_matches('.').to_string();
+        let clean_name = project_name
+            .trim_matches(|c: char| c.is_whitespace() || c == '.')
+            .to_string();
         if clean_name.is_empty()
             || clean_name.contains("..")
             || clean_name.chars().any(|c| {
@@ -451,11 +940,17 @@ impl SkillLibrary {
         }
 
         let gitignore = "node_modules/\ntarget/\ndist/\nbuild/\n.env\n.env.local\n*.log\n__pycache__/\n.venv/\nvenv/\n";
-        let _ = atomic_write(&project_path.join(".gitignore"), gitignore.as_bytes());
+        atomic_write(&canon_proj.join(".gitignore"), gitignore.as_bytes())?;
 
         let pkg_slug = sanitize_slug(&clean_name);
         let html_safe = escape_html(&clean_name);
         let lit_safe = escape_code_literal(&clean_name);
+        let rust_fmt_safe = lit_safe.replace('{', "{{").replace('}', "}}");
+        let cargo_pkg = if pkg_slug.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("app-{pkg_slug}")
+        } else {
+            pkg_slug.clone()
+        };
 
         match template {
             TemplateType::Empty => {}
@@ -481,24 +976,51 @@ impl SkillLibrary {
                         "vite": "^6.0.0"
                     }
                 });
-                let _ = atomic_write(
-                    &project_path.join("package.json"),
-                    serde_json::to_string_pretty(&pkg).unwrap_or_default().as_bytes(),
-                );
-                let src = project_path.join("src");
-                let _ = fs::create_dir_all(&src);
-                let _ = atomic_write(
+                let pkg_json = serde_json::to_string_pretty(&pkg)
+                    .map_err(|e| format!("Failed serializing package.json: {e}"))?;
+                atomic_write(&canon_proj.join("package.json"), pkg_json.as_bytes())?;
+
+                let tsconfig = serde_json::json!({
+                    "compilerOptions": {
+                        "target": "ES2022",
+                        "useDefineForClassFields": true,
+                        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+                        "module": "ESNext",
+                        "skipLibCheck": true,
+                        "moduleResolution": "bundler",
+                        "allowImportingTsExtensions": true,
+                        "resolveJsonModule": true,
+                        "isolatedModules": true,
+                        "noEmit": true,
+                        "jsx": "react-jsx",
+                        "strict": true
+                    },
+                    "include": ["src"]
+                });
+                let tsconfig_json = serde_json::to_string_pretty(&tsconfig)
+                    .map_err(|e| format!("Failed serializing tsconfig.json: {e}"))?;
+                atomic_write(&canon_proj.join("tsconfig.json"), tsconfig_json.as_bytes())?;
+
+                atomic_write(
+                    &canon_proj.join("vite.config.ts"),
+                    b"import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\n\nexport default defineConfig({\n  plugins: [react()],\n});\n",
+                )?;
+
+                let src = canon_proj.join("src");
+                fs::create_dir_all(&src)
+                    .map_err(|e| format!("Failed creating src directory: {e}"))?;
+                atomic_write(
                     &src.join("App.tsx"),
                     format!("export default function App() {{\n  return (\n    <main style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif' }}>\n      <h1>{html_safe}</h1>\n      <p>Scaffolded with Aqro Pure Rust Orchestrator.</p>\n    </main>\n  );\n}}\n").as_bytes(),
-                );
-                let _ = atomic_write(
+                )?;
+                atomic_write(
                     &src.join("main.tsx"),
                     b"import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App';\n\nReactDOM.createRoot(document.getElementById('root')!).render(<App />);\n",
-                );
-                let _ = atomic_write(
-                    &project_path.join("index.html"),
+                )?;
+                atomic_write(
+                    &canon_proj.join("index.html"),
                     format!("<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"UTF-8\" /><title>{html_safe}</title></head>\n<body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body>\n</html>\n").as_bytes(),
-                );
+                )?;
             }
             TemplateType::NodeTs => {
                 let pkg = serde_json::json!({
@@ -515,43 +1037,63 @@ impl SkillLibrary {
                         "typescript": "^5.7.0"
                     }
                 });
-                let _ = atomic_write(
-                    &project_path.join("package.json"),
-                    serde_json::to_string_pretty(&pkg).unwrap_or_default().as_bytes(),
-                );
-                let src = project_path.join("src");
-                let _ = fs::create_dir_all(&src);
-                let _ = atomic_write(
+                let pkg_json = serde_json::to_string_pretty(&pkg)
+                    .map_err(|e| format!("Failed serializing package.json: {e}"))?;
+                atomic_write(&canon_proj.join("package.json"), pkg_json.as_bytes())?;
+
+                let tsconfig = serde_json::json!({
+                    "compilerOptions": {
+                        "target": "ES2022",
+                        "module": "NodeNext",
+                        "moduleResolution": "NodeNext",
+                        "outDir": "dist",
+                        "rootDir": "src",
+                        "strict": true,
+                        "esModuleInterop": true,
+                        "skipLibCheck": true,
+                        "forceConsistentCasingInFileNames": true
+                    },
+                    "include": ["src"]
+                });
+                let tsconfig_json = serde_json::to_string_pretty(&tsconfig)
+                    .map_err(|e| format!("Failed serializing tsconfig.json: {e}"))?;
+                atomic_write(&canon_proj.join("tsconfig.json"), tsconfig_json.as_bytes())?;
+
+                let src = canon_proj.join("src");
+                fs::create_dir_all(&src)
+                    .map_err(|e| format!("Failed creating src directory: {e}"))?;
+                atomic_write(
                     &src.join("index.ts"),
                     format!("console.log('Starting {lit_safe}...');\n").as_bytes(),
-                );
+                )?;
             }
             TemplateType::PythonFastApi => {
-                let _ = atomic_write(
-                    &project_path.join("requirements.txt"),
+                atomic_write(
+                    &canon_proj.join("requirements.txt"),
                     b"fastapi>=0.115.0\nuvicorn>=0.32.0\npydantic>=2.10.0\n",
-                );
-                let _ = atomic_write(
-                    &project_path.join("main.py"),
+                )?;
+                atomic_write(
+                    &canon_proj.join("main.py"),
                     format!("from fastapi import FastAPI\n\napp = FastAPI(title=\"{lit_safe}\")\n\n@app.get(\"/\")\ndef root():\n    return {{\"project\": \"{lit_safe}\", \"status\": \"ok\"}}\n").as_bytes(),
-                );
+                )?;
             }
             TemplateType::RustCargo => {
                 let cargo_toml = format!(
-                    "[package]\nname = \"{pkg_slug}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"
+                    "[package]\nname = \"{cargo_pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"
                 );
-                let _ = atomic_write(&project_path.join("Cargo.toml"), cargo_toml.as_bytes());
-                let src = project_path.join("src");
-                let _ = fs::create_dir_all(&src);
-                let _ = atomic_write(
+                atomic_write(&canon_proj.join("Cargo.toml"), cargo_toml.as_bytes())?;
+                let src = canon_proj.join("src");
+                fs::create_dir_all(&src)
+                    .map_err(|e| format!("Failed creating src directory: {e}"))?;
+                atomic_write(
                     &src.join("main.rs"),
-                    format!("fn main() {{\n    println!(\"Hello from {lit_safe}!\");\n}}\n").as_bytes(),
-                );
+                    format!("fn main() {{\n    println!(\"Hello from {rust_fmt_safe}!\");\n}}\n").as_bytes(),
+                )?;
             }
         }
 
         let mut git_cmd = Command::new("git");
-        git_cmd.current_dir(&project_path).arg("init");
+        git_cmd.current_dir(&canon_proj).arg("init");
         apply_no_window(&mut git_cmd);
         let _ = git_cmd.output();
 
@@ -560,28 +1102,30 @@ impl SkillLibrary {
         } else {
             agents.to_vec()
         };
-        let display_proj = base.join(&clean_name).to_string_lossy().to_string();
+        let canon_proj_str = canon_proj.to_string_lossy().to_string();
         for sk in skills {
             for &ag in &target_agents {
-                let _ = self.inject_to_project(&display_proj, sk, ag);
+                self.inject_to_project(&canon_proj_str, sk, ag)?;
             }
         }
 
         if !attached_prompts.is_empty() {
             let mut prompt_doc = format!("# {clean_name} — Attached Context & Prompts\n\n");
             for p in attached_prompts {
-                prompt_doc.push_str(&format!(
-                    "## {} ({})\n\n{}\n\n---\n\n",
-                    p.title, p.category, p.content
-                ));
+                prompt_doc.push_str(&format!("## {} ({})\n\n", p.title, p.category));
+                if !p.tags.is_empty() {
+                    prompt_doc.push_str(&format!("Tags: {}\n\n", p.tags.join(", ")));
+                }
+                prompt_doc.push_str(p.content.trim_end());
+                prompt_doc.push_str("\n\n---\n\n");
             }
-            let _ = atomic_write(
-                &project_path.join("CONTEXT_PROMPTS.md"),
+            atomic_write(
+                &canon_proj.join("CONTEXT_PROMPTS.md"),
                 prompt_doc.as_bytes(),
-            );
+            )?;
         }
 
-        let readme = project_path.join("README.md");
+        let readme = canon_proj.join("README.md");
         if !readme.exists() {
             let skills_md = if skills.is_empty() {
                 "- None".to_string()
@@ -592,17 +1136,22 @@ impl SkillLibrary {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            let _ = atomic_write(
+            let prompts_section = if attached_prompts.is_empty() {
+                String::new()
+            } else {
+                "\n- Attached Prompts: [CONTEXT_PROMPTS.md](./CONTEXT_PROMPTS.md)".to_string()
+            };
+            atomic_write(
                 &readme,
                 format!(
-                    "# {clean_name}\n\nScaffolded and orchestrated with **Aqro**.\n\n- Template: `{}`\n\n## Installed Agent Skills\n{skills_md}\n",
+                    "# {clean_name}\n\nScaffolded and orchestrated with **Aqro**.\n\n- Template: `{}`{prompts_section}\n\n## Installed Agent Skills\n{skills_md}\n",
                     template.title()
                 )
                 .as_bytes(),
-            );
+            )?;
         }
 
-        Ok(display_proj)
+        Ok(strip_verbatim_prefix(&canon_proj))
     }
 }
 
@@ -612,47 +1161,293 @@ struct ParsedSkill {
     description: String,
     triggers: Vec<String>,
     tags: Vec<String>,
+    source: Option<SkillSource>,
     body: String,
+}
+
+enum YamlBlockState {
+    None,
+    List(String),
+    BlockScalar {
+        key: String,
+        folded: bool,
+        strip_trailing: bool,
+        indent: Option<usize>,
+        lines: Vec<String>,
+    },
+}
+
+fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let after_open = text
+        .strip_prefix("---\r\n")
+        .or_else(|| text.strip_prefix("---\n"))?;
+    let mut offset = 0usize;
+    for segment in after_open.split_inclusive('\n') {
+        let line = segment.trim_end_matches('\n').trim_end_matches('\r');
+        if line.trim_end() == "---" {
+            let fm = &after_open[..offset];
+            let body = &after_open[offset + segment.len()..];
+            return Some((fm, body));
+        }
+        offset += segment.len();
+    }
+    let tail = after_open[offset..].trim_end_matches('\r');
+    if tail.trim_end() == "---" {
+        let fm = &after_open[..offset];
+        return Some((fm, ""));
+    }
+    None
+}
+
+fn unescape_yaml_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        unescape_yaml_double_quoted(&t[1..t.len() - 1])
+    } else if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
+        t[1..t.len() - 1].replace("''", "'")
+    } else {
+        t.to_string()
+    }
+}
+
+fn parse_skill_source(val: &str) -> Option<SkillSource> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "agy" | "antigravity" | "google antigravity" => Some(SkillSource::Agy),
+        "claude" | "anthropic" | "anthropic / claude" => Some(SkillSource::Claude),
+        "opensource" | "open-source" | "open source" => Some(SkillSource::Opensource),
+        _ => None,
+    }
+}
+
+fn format_skill_source(src: SkillSource) -> &'static str {
+    match src {
+        SkillSource::Agy => "agy",
+        SkillSource::Claude => "claude",
+        SkillSource::Opensource => "opensource",
+    }
+}
+
+fn finalize_block_scalar(lines: &[String], folded: bool, strip_trailing: bool) -> String {
+    let mut trimmed_lines = lines.to_vec();
+    while trimmed_lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        trimmed_lines.pop();
+    }
+    let mut out = if folded {
+        let mut buf = String::new();
+        for (idx, line) in trimmed_lines.iter().enumerate() {
+            if idx > 0 {
+                if line.is_empty() || trimmed_lines[idx - 1].is_empty() {
+                    buf.push('\n');
+                } else {
+                    buf.push(' ');
+                }
+            }
+            buf.push_str(line);
+        }
+        buf
+    } else {
+        trimmed_lines.join("\n")
+    };
+    if strip_trailing {
+        out = out.trim_end_matches('\n').to_string();
+    }
+    out
 }
 
 fn parse_skill_markdown(raw: &str, fallback_name: &str) -> ParsedSkill {
     let mut name = sanitize_slug(fallback_name);
-    let mut title = fallback_name.to_string();
+    let mut explicit_title: Option<String> = None;
     let mut description = String::new();
     let mut triggers = Vec::new();
     let mut tags = Vec::new();
-    let mut body = raw.to_string();
+    let mut source: Option<SkillSource> = None;
+    let mut body = raw.strip_prefix('\u{feff}').unwrap_or(raw).to_string();
 
-    if let Some(rest) = raw.strip_prefix("---") {
-        if let Some(end_idx) = rest.find("\n---") {
-            let fm = &rest[..end_idx];
-            body = rest[end_idx + 4..].trim_start().to_string();
-            for line in fm.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    let key = k.trim().to_lowercase();
-                    let val = v.trim().trim_matches(['"', '\'']);
-                    match key.as_str() {
-                        "name" if !val.is_empty() => name = sanitize_slug(val),
-                        "title" if !val.is_empty() => title = val.replace("\\\"", "\""),
-                        "description" => description = val.replace("\\\"", "\""),
-                        "triggers" | "triggerconditions" => {
-                            triggers = parse_list_field(val);
+    if let Some((fm, rest_body)) = split_frontmatter(raw) {
+        body = rest_body.trim_start().to_string();
+        let mut state = YamlBlockState::None;
+
+        let apply_block = |key: &str,
+                           val: String,
+                           explicit_title: &mut Option<String>,
+                           description: &mut String| {
+            match key {
+                "title" if !val.trim().is_empty() => *explicit_title = Some(val),
+                "description" => *description = val,
+                _ => {}
+            }
+        };
+
+        for raw_line in fm.lines() {
+            let line = raw_line.trim_end_matches('\r');
+
+            if let YamlBlockState::BlockScalar {
+                ref key,
+                folded,
+                strip_trailing,
+                ref mut indent,
+                ref mut lines,
+            } = state
+            {
+                let leading_ws = line.len() - line.trim_start_matches([' ', '\t']).len();
+                if line.trim().is_empty() {
+                    lines.push(String::new());
+                    continue;
+                }
+                if leading_ws > 0 {
+                    let base_indent = *indent.get_or_insert(leading_ws);
+                    let cut = base_indent.min(leading_ws);
+                    lines.push(line[cut..].to_string());
+                    continue;
+                }
+                let val = finalize_block_scalar(lines, folded, strip_trailing);
+                apply_block(key, val, &mut explicit_title, &mut description);
+                state = YamlBlockState::None;
+            }
+
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+
+            if let YamlBlockState::List(ref list_key) = state {
+                if let Some(item_raw) = trimmed.strip_prefix("- ").or_else(|| {
+                    if trimmed == "-" {
+                        Some("")
+                    } else {
+                        None
+                    }
+                }) {
+                    let item = unquote_yaml_scalar(item_raw);
+                    if !item.is_empty() {
+                        match list_key.as_str() {
+                            "triggers" => triggers.push(item),
+                            "tags" => tags.push(item),
+                            _ => {}
                         }
-                        "tags" => {
-                            tags = parse_list_field(val);
+                    }
+                    continue;
+                }
+                state = YamlBlockState::None;
+            }
+
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_lowercase();
+                let v_trim = v.trim();
+                match key.as_str() {
+                    "name" => {
+                        let u = unquote_yaml_scalar(v_trim);
+                        if !u.is_empty() {
+                            name = sanitize_slug(&u);
                         }
-                        _ => {}
+                    }
+                    "title" => {
+                        if matches!(v_trim, "|" | "|-" | ">" | ">-") {
+                            state = YamlBlockState::BlockScalar {
+                                key,
+                                folded: v_trim.starts_with('>'),
+                                strip_trailing: v_trim.ends_with('-'),
+                                indent: None,
+                                lines: Vec::new(),
+                            };
+                        } else {
+                            let u = unquote_yaml_scalar(v_trim);
+                            if !u.is_empty() {
+                                explicit_title = Some(u);
+                            }
+                        }
+                    }
+                    "description" => {
+                        if matches!(v_trim, "|" | "|-" | ">" | ">-") {
+                            state = YamlBlockState::BlockScalar {
+                                key,
+                                folded: v_trim.starts_with('>'),
+                                strip_trailing: v_trim.ends_with('-'),
+                                indent: None,
+                                lines: Vec::new(),
+                            };
+                        } else {
+                            description = unquote_yaml_scalar(v_trim);
+                        }
+                    }
+                    "triggers" | "triggerconditions" | "trigger_conditions" | "trigger-conditions" => {
+                        if v_trim.is_empty() {
+                            state = YamlBlockState::List("triggers".to_string());
+                        } else {
+                            triggers = parse_list_field(v_trim);
+                        }
+                    }
+                    "tags" => {
+                        if v_trim.is_empty() {
+                            state = YamlBlockState::List("tags".to_string());
+                        } else {
+                            tags = parse_list_field(v_trim);
+                        }
+                    }
+                    "source" => {
+                        source = parse_skill_source(&unquote_yaml_scalar(v_trim));
+                    }
+                    _ => {
+                        if v_trim.is_empty() {
+                            state = YamlBlockState::List(String::new());
+                        }
                     }
                 }
             }
         }
-    }
 
-    if title == fallback_name {
-        if let Some(h1) = body.lines().find_map(|l| l.strip_prefix("# ")) {
-            title = h1.trim().to_string();
+        if let YamlBlockState::BlockScalar {
+            key,
+            folded,
+            strip_trailing,
+            lines,
+            ..
+        } = state
+        {
+            let val = finalize_block_scalar(&lines, folded, strip_trailing);
+            apply_block(&key, val, &mut explicit_title, &mut description);
         }
     }
+
+    let title = explicit_title.unwrap_or_else(|| {
+        body.lines()
+            .find_map(|l| l.strip_prefix("# "))
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| {
+                if fallback_name.eq_ignore_ascii_case("SKILL") || fallback_name == "imported-skill"
+                {
+                    name.clone()
+                } else {
+                    fallback_name.to_string()
+                }
+            })
+    });
 
     ParsedSkill {
         name,
@@ -660,16 +1455,83 @@ fn parse_skill_markdown(raw: &str, fallback_name: &str) -> ParsedSkill {
         description,
         triggers,
         tags,
+        source,
         body,
     }
 }
 
 fn parse_list_field(val: &str) -> Vec<String> {
-    val.trim_matches(['[', ']'])
-        .split(',')
-        .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    let inner = val.trim();
+    let body = if inner.starts_with('[') && inner.ends_with(']') && inner.len() >= 2 {
+        &inner[1..inner.len() - 1]
+    } else {
+        inner
+    };
+    if body.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let mut items = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = body.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('"') => {
+                if c == '\\' {
+                    match chars.next() {
+                        Some('\\') => cur.push('\\'),
+                        Some('"') => cur.push('"'),
+                        Some('n') => cur.push('\n'),
+                        Some('r') => cur.push('\r'),
+                        Some('t') => cur.push('\t'),
+                        Some(other) => {
+                            cur.push('\\');
+                            cur.push(other);
+                        }
+                        None => cur.push('\\'),
+                    }
+                } else if c == '"' {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            Some('\'') => {
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                        cur.push('\'');
+                    } else {
+                        quote = None;
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            _ => match c {
+                '"' | '\'' if cur.trim().is_empty() => {
+                    cur.clear();
+                    quote = Some(c);
+                }
+                ',' => {
+                    let trimmed = cur.trim().to_string();
+                    if !trimmed.is_empty() {
+                        items.push(trimmed);
+                    }
+                    cur.clear();
+                }
+                _ => cur.push(c),
+            },
+        }
+    }
+
+    let trimmed = cur.trim().to_string();
+    if !trimmed.is_empty() {
+        items.push(trimmed);
+    }
+    items
 }
 
 fn sanitize_yaml_scalar(s: &str) -> String {
@@ -687,6 +1549,7 @@ fn build_skill_markdown(
     triggers: &[String],
     tags: &[String],
     content: &str,
+    source: Option<SkillSource>,
 ) -> String {
     let safe_title = sanitize_yaml_scalar(title);
     let safe_desc = sanitize_yaml_scalar(description);
@@ -700,8 +1563,11 @@ fn build_skill_markdown(
         .map(|t| format!("\"{}\"", sanitize_yaml_scalar(t)))
         .collect::<Vec<_>>()
         .join(", ");
+    let source_line = source
+        .map(|s| format!("source: {}\n", format_skill_source(s)))
+        .unwrap_or_default();
     format!(
-        "---\nname: {name}\ntitle: \"{safe_title}\"\ndescription: \"{safe_desc}\"\ntriggers: [{trig_str}]\ntags: [{tag_str}]\n---\n\n{}\n",
+        "---\nname: {name}\ntitle: \"{safe_title}\"\ndescription: \"{safe_desc}\"\ntriggers: [{trig_str}]\ntags: [{tag_str}]\n{source_line}---\n\n{}\n",
         content.trim()
     )
 }
@@ -869,4 +1735,114 @@ fn curated_marketplace() -> Vec<MarketplaceSkill> {
             is_installed: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_skills_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_skills_unit_{prefix}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn injects_and_scaffolds_for_codex_gemini_and_aider_ecosystems() {
+        let tmp = temp_skills_dir("ecosystems");
+        let mut lib = SkillLibrary::with_dir(tmp.join("vault"));
+        lib.save_skill(
+            "tdd-guard",
+            "TDD Guard",
+            "Enforces red-green-refactor",
+            &["tdd".into()],
+            &["testing".into()],
+            "# TDD\nWrite failing test first.",
+        )
+        .unwrap();
+
+        let proj_root = tmp.join("projects");
+        let proj = lib
+            .scaffold_project(
+                &proj_root.to_string_lossy(),
+                "demo-multi",
+                TemplateType::Empty,
+                &["tdd-guard".to_string()],
+                &[AgentType::Codex, AgentType::Gemini, AgentType::Aider],
+                &[],
+            )
+            .unwrap();
+
+        let proj_p = Path::new(&proj);
+        assert!(proj_p.join(".codex/skills/tdd-guard/SKILL.md").is_file());
+        assert!(proj_p.join(".gemini/skills/tdd-guard/SKILL.md").is_file());
+        assert!(proj_p.join(".aider/skills/tdd-guard/SKILL.md").is_file());
+
+        let records = lib.scan_project_skills(&proj);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].slug, "tdd-guard");
+        assert!(records[0].in_sync);
+        assert!(records[0].vault_hash.is_some());
+
+        // Induce drift in .gemini/skills/tdd-guard
+        fs::write(
+            proj_p.join(".gemini/skills/tdd-guard/SKILL.md"),
+            "---\nname: tdd-guard\n---\n# Modified locally\n",
+        )
+        .unwrap();
+        let drifted = lib.scan_project_skills(&proj);
+        assert!(!drifted[0].in_sync);
+
+        // Re-sync from vault restores sync
+        lib.sync_skill_across_ecosystems(&proj, "tdd-guard", &[AgentType::Gemini])
+            .unwrap();
+        let resynced = lib.scan_project_skills(&proj);
+        assert!(resynced[0].in_sync);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scans_local_only_skill_and_syncs_via_vault() {
+        let tmp = temp_skills_dir("local_sync");
+        let mut lib = SkillLibrary::with_dir(tmp.join("vault"));
+        let proj = tmp.join("proj");
+        let local_skill_dir = proj.join(".claude").join("skills").join("local-reviewer");
+        fs::create_dir_all(local_skill_dir.join("scripts")).unwrap();
+        fs::write(
+            local_skill_dir.join("SKILL.md"),
+            "---\nname: local-reviewer\n---\n# Local Reviewer\n",
+        )
+        .unwrap();
+        fs::write(local_skill_dir.join("scripts").join("lint.sh"), "echo ok\n").unwrap();
+
+        let initial = lib.scan_project_skills(&proj.to_string_lossy());
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].slug, "local-reviewer");
+        assert!(initial[0].vault_hash.is_none());
+        assert!(!initial[0].in_sync);
+
+        lib.sync_skill_across_ecosystems(
+            &proj.to_string_lossy(),
+            "local-reviewer",
+            &[AgentType::Agy, AgentType::Claude, AgentType::Codex],
+        )
+        .unwrap();
+
+        assert!(lib.get_skill("local-reviewer").is_some());
+        assert!(proj.join(".agents/skills/local-reviewer/scripts/lint.sh").is_file());
+        assert!(proj.join(".codex/skills/local-reviewer/scripts/lint.sh").is_file());
+
+        let synced = lib.scan_project_skills(&proj.to_string_lossy());
+        assert_eq!(synced.len(), 1);
+        assert!(synced[0].in_sync);
+
+        assert_eq!(estimate_tokens(""), 0);
+        assert!(estimate_tokens("hello world") >= 3);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

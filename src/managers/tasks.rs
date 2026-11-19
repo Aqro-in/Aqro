@@ -1,18 +1,53 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
 use crate::managers::{aqro_home, atomic_write, backup_corrupt_file};
-use crate::types::{AgentTask, AgentType, KanbanStatus, ThemePreset};
+use crate::types::{
+    default_true, AcceptanceItem, AgentTask, AgentType, ExecutionPolicy, KanbanStatus, TaskPriority,
+    ThemePreset,
+};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FrecencyRecord {
+    pub count: u32,
+    pub last_used_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub theme: ThemePreset,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub frecency: HashMap<String, FrecencyRecord>,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default)]
+    pub external_editor: String,
+    #[serde(default = "default_true")]
+    pub restore_sessions: bool,
+    #[serde(default)]
+    pub default_policy: ExecutionPolicy,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreset::default(),
+            sidebar_collapsed: false,
+            frecency: HashMap::new(),
+            reduced_motion: false,
+            external_editor: String::new(),
+            restore_sessions: true,
+            default_policy: ExecutionPolicy::default(),
+        }
+    }
 }
 
 pub struct TaskBoardManager {
@@ -24,20 +59,27 @@ pub struct TaskBoardManager {
 
 impl TaskBoardManager {
     pub fn new() -> Self {
-        let home = aqro_home();
-        let tasks_file = home.join("tasks.json");
-        let settings_file = home.join("settings.json");
+        Self::with_dir(aqro_home())
+    }
+
+    pub fn with_dir(dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&dir);
+        let tasks_file = dir.join("tasks.json");
+        let settings_file = dir.join("settings.json");
 
         let settings = if settings_file.exists() {
-            match fs::read_to_string(&settings_file)
-                .ok()
-                .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
-            {
-                Some(s) => s,
-                None => {
-                    backup_corrupt_file(&settings_file);
-                    AppSettings::default()
-                }
+            match fs::read(&settings_file) {
+                Ok(bytes) => match std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<AppSettings>(s).ok())
+                {
+                    Some(s) => s,
+                    None => {
+                        backup_corrupt_file(&settings_file);
+                        AppSettings::default()
+                    }
+                },
+                Err(_) => AppSettings::default(),
             }
         } else {
             AppSettings::default()
@@ -55,13 +97,19 @@ impl TaskBoardManager {
 
     fn load_tasks(&mut self) {
         if self.tasks_file.exists() {
-            if let Ok(raw) = fs::read_to_string(&self.tasks_file) {
-                match serde_json::from_str::<Vec<AgentTask>>(&raw) {
-                    Ok(parsed) => {
-                        self.tasks = parsed;
-                        return;
+            match fs::read(&self.tasks_file) {
+                Ok(bytes) => {
+                    if let Ok(raw) = std::str::from_utf8(&bytes) {
+                        if let Ok(parsed) = serde_json::from_str::<Vec<AgentTask>>(raw) {
+                            self.tasks = parsed;
+                            return;
+                        }
                     }
-                    Err(_) => backup_corrupt_file(&self.tasks_file),
+                    backup_corrupt_file(&self.tasks_file);
+                }
+                Err(_) => {
+                    // Transient read error: preserve existing tasks.json without overwriting
+                    return;
                 }
             }
         }
@@ -82,6 +130,13 @@ impl TaskBoardManager {
                 linked_ws_id: None,
                 worktree_path: None,
                 created_at: now,
+                priority: TaskPriority::Normal,
+                sort_order: 0.0,
+                tags: Vec::new(),
+                checklist: Vec::new(),
+                worktree_branch: None,
+                base_branch: None,
+                pr_url: None,
             },
             AgentTask {
                 id: "task-test-coverage".into(),
@@ -94,6 +149,13 @@ impl TaskBoardManager {
                 linked_ws_id: None,
                 worktree_path: None,
                 created_at: now - 1000,
+                priority: TaskPriority::Normal,
+                sort_order: 1.0,
+                tags: Vec::new(),
+                checklist: Vec::new(),
+                worktree_branch: None,
+                base_branch: None,
+                pr_url: None,
             },
         ];
         self.save_tasks();
@@ -118,6 +180,17 @@ impl TaskBoardManager {
         agent: AgentType,
         isolate_worktree: bool,
     ) -> AgentTask {
+        let min_order = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == KanbanStatus::Backlog)
+            .map(|t| t.sort_order)
+            .fold(f64::INFINITY, f64::min);
+        let sort_order = if min_order.is_finite() {
+            min_order - 1.0
+        } else {
+            0.0
+        };
         let t = AgentTask {
             id: format!("task-{}", uuid::Uuid::new_v4().simple()),
             title: title.trim().to_string(),
@@ -129,12 +202,20 @@ impl TaskBoardManager {
             linked_ws_id: None,
             worktree_path: None,
             created_at: Utc::now().timestamp_millis(),
+            priority: TaskPriority::Normal,
+            sort_order,
+            tags: Vec::new(),
+            checklist: Vec::new(),
+            worktree_branch: None,
+            base_branch: None,
+            pr_url: None,
         };
         self.tasks.insert(0, t.clone());
         self.save_tasks();
         t
     }
 
+    #[allow(dead_code)]
     pub fn update_task(
         &mut self,
         id: &str,
@@ -155,11 +236,124 @@ impl TaskBoardManager {
         Some(updated)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_task_details(
+        &mut self,
+        id: &str,
+        title: &str,
+        brief: &str,
+        agent: AgentType,
+        isolate_worktree: bool,
+        priority: TaskPriority,
+        tags: Vec<String>,
+        checklist: Vec<AcceptanceItem>,
+        base_branch: Option<String>,
+    ) -> Option<AgentTask> {
+        let updated = {
+            let t = self.tasks.iter_mut().find(|t| t.id == id)?;
+            t.title = title.trim().to_string();
+            t.brief = brief.trim().to_string();
+            t.agent = agent;
+            t.isolate_worktree = isolate_worktree;
+            t.priority = priority;
+            t.tags = tags
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            t.checklist = checklist;
+            t.base_branch = base_branch
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            t.clone()
+        };
+        self.save_tasks();
+        Some(updated)
+    }
+
+    pub fn toggle_checklist_item(&mut self, task_id: &str, idx: usize) {
+        let mut changed = false;
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+            if let Some(item) = t.checklist.get_mut(idx) {
+                item.done = !item.done;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_tasks();
+        }
+    }
+
     pub fn move_status(&mut self, id: &str, new_status: KanbanStatus) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.status = new_status;
             self.save_tasks();
         }
+    }
+
+    pub fn reorder_and_move(&mut self, id: &str, new_status: KanbanStatus, new_order: f64) {
+        let safe_order = if new_order.is_finite() { new_order } else { 0.0 };
+        let mut found = false;
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.status = new_status;
+            t.sort_order = safe_order;
+            found = true;
+        }
+        if found {
+            self.tasks
+                .sort_by(|a, b| a.sort_order.total_cmp(&b.sort_order));
+            self.save_tasks();
+        }
+    }
+
+    pub fn record_frecency(&mut self, key: &str) {
+        let key = key.trim();
+        if key.is_empty() {
+            return;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let entry = self.settings.frecency.entry(key.to_string()).or_default();
+        entry.count = entry.count.saturating_add(1);
+        entry.last_used_ms = now_ms;
+        if self.settings.frecency.len() > 512 {
+            let mut keys_by_age: Vec<(String, i64)> = self
+                .settings
+                .frecency
+                .iter()
+                .map(|(k, v)| (k.clone(), v.last_used_ms))
+                .collect();
+            keys_by_age.sort_by_key(|(_, ts)| *ts);
+            let to_remove = keys_by_age.len().saturating_sub(512);
+            for (old_k, _) in keys_by_age.into_iter().take(to_remove) {
+                self.settings.frecency.remove(&old_k);
+            }
+        }
+        self.save_settings();
+    }
+
+    #[allow(dead_code)]
+    pub fn frecency_bonus(&self, key: &str) -> i32 {
+        let Some(rec) = self.settings.frecency.get(key.trim()) else {
+            return 0;
+        };
+        if rec.count == 0 {
+            return 0;
+        }
+        let age_secs = ((Utc::now().timestamp_millis() - rec.last_used_ms).max(0)) / 1000;
+        let recency_weight = if age_secs <= 3_600 {
+            4.0
+        } else if age_secs <= 86_400 {
+            2.5
+        } else if age_secs <= 604_800 {
+            1.5
+        } else if age_secs <= 2_592_000 {
+            1.0
+        } else {
+            0.6
+        };
+        let freq_term = 1.0 + (rec.count.min(500) as f64).ln_1p();
+        let raw = (12.0 * freq_term * recency_weight).round() as i32;
+        raw.clamp(1, 250)
     }
 
     pub fn attach_dispatch(
@@ -181,7 +375,58 @@ impl TaskBoardManager {
     }
 
     pub fn delete_task(&mut self, id: &str) {
+        let before = self.tasks.len();
         self.tasks.retain(|t| t.id != id);
-        self.save_tasks();
+        if self.tasks.len() != before {
+            self.save_tasks();
+        }
+    }
+
+    pub fn clear_links_for_pane(&mut self, pane_id: &str) {
+        let mut changed = false;
+        for t in &mut self.tasks {
+            if t.linked_pane_id.as_deref() == Some(pane_id) {
+                t.linked_pane_id = None;
+                t.linked_ws_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_tasks();
+        }
+    }
+
+    pub fn clear_links_for_workspace(&mut self, ws_id: &str) {
+        let mut changed = false;
+        for t in &mut self.tasks {
+            if t.linked_ws_id.as_deref() == Some(ws_id) {
+                t.linked_pane_id = None;
+                t.linked_ws_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_tasks();
+        }
+    }
+
+    pub fn clear_all_runtime_links(&mut self) {
+        let mut changed = false;
+        for t in &mut self.tasks {
+            if t.linked_pane_id.is_some() || t.linked_ws_id.is_some() {
+                t.linked_pane_id = None;
+                t.linked_ws_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_tasks();
+        }
+    }
+}
+
+impl Default for TaskBoardManager {
+    fn default() -> Self {
+        Self::new()
     }
 }

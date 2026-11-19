@@ -11,14 +11,18 @@ pub enum ThemePreset {
     AqroReserve,
     AppleGraphite,
     BridgeMidnight,
+    AqroDaylight,
+    HighContrastDark,
 }
 
 impl ThemePreset {
     #[allow(dead_code)]
-    pub const ALL: [ThemePreset; 3] = [
+    pub const ALL: [ThemePreset; 5] = [
         ThemePreset::AqroReserve,
         ThemePreset::AppleGraphite,
         ThemePreset::BridgeMidnight,
+        ThemePreset::AqroDaylight,
+        ThemePreset::HighContrastDark,
     ];
 
     pub fn label(&self) -> &'static str {
@@ -26,6 +30,8 @@ impl ThemePreset {
             ThemePreset::AqroReserve => "Aqro Reserve (Gold)",
             ThemePreset::AppleGraphite => "Apple Pro Graphite",
             ThemePreset::BridgeMidnight => "Bridge Midnight",
+            ThemePreset::AqroDaylight => "Aqro Daylight",
+            ThemePreset::HighContrastDark => "High Contrast Dark",
         }
     }
 
@@ -33,7 +39,9 @@ impl ThemePreset {
         match self {
             ThemePreset::AqroReserve => ThemePreset::AppleGraphite,
             ThemePreset::AppleGraphite => ThemePreset::BridgeMidnight,
-            ThemePreset::BridgeMidnight => ThemePreset::AqroReserve,
+            ThemePreset::BridgeMidnight => ThemePreset::AqroDaylight,
+            ThemePreset::AqroDaylight => ThemePreset::HighContrastDark,
+            ThemePreset::HighContrastDark => ThemePreset::AqroReserve,
         }
     }
 }
@@ -162,6 +170,41 @@ impl KanbanStatus {
     }
 }
 
+pub(crate) fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ExecutionPolicy {
+    #[default]
+    Guarded,
+    WorkspaceSafe,
+    Unrestricted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+pub enum TaskPriority {
+    Urgent,
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptanceItem {
+    pub text: String,
+    pub done: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
@@ -179,6 +222,20 @@ pub struct AgentTask {
     #[serde(default)]
     pub worktree_path: Option<String>,
     pub created_at: i64,
+    #[serde(default)]
+    pub priority: TaskPriority,
+    #[serde(default)]
+    pub sort_order: f64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub checklist: Vec<AcceptanceItem>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -188,15 +245,21 @@ pub enum AgentType {
     Claude,
     OpenCode,
     Hermes,
+    Codex,
+    Gemini,
+    Aider,
     Custom,
 }
 
 impl AgentType {
-    pub const ALL_AGENTS: [AgentType; 4] = [
+    pub const ALL_AGENTS: [AgentType; 7] = [
         AgentType::Agy,
         AgentType::Claude,
         AgentType::OpenCode,
         AgentType::Hermes,
+        AgentType::Codex,
+        AgentType::Gemini,
+        AgentType::Aider,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -205,6 +268,9 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::OpenCode => "opencode",
             AgentType::Hermes => "hermes",
+            AgentType::Codex => "codex",
+            AgentType::Gemini => "gemini",
+            AgentType::Aider => "aider",
             AgentType::Custom => "custom",
         }
     }
@@ -215,6 +281,9 @@ impl AgentType {
             AgentType::Claude => "Claude Code",
             AgentType::OpenCode => "OpenCode",
             AgentType::Hermes => "Hermes",
+            AgentType::Codex => "Codex CLI",
+            AgentType::Gemini => "Gemini CLI",
+            AgentType::Aider => "Aider",
             AgentType::Custom => "System Shell",
         }
     }
@@ -225,6 +294,9 @@ impl AgentType {
             AgentType::Claude => "CLAUDE",
             AgentType::OpenCode => "OPEN",
             AgentType::Hermes => "HERMES",
+            AgentType::Codex => "CODEX",
+            AgentType::Gemini => "GEMINI",
+            AgentType::Aider => "AIDER",
             AgentType::Custom => "SHELL",
         }
     }
@@ -235,6 +307,9 @@ impl AgentType {
             AgentType::Claude => "Anthropic Autonomous Coding CLI",
             AgentType::OpenCode => "Open-Source Terminal Coding Agent",
             AgentType::Hermes => "Autonomous Multi-Step Agent CLI",
+            AgentType::Codex => "OpenAI Terminal Coding CLI",
+            AgentType::Gemini => "Google Gemini Terminal Coding Agent",
+            AgentType::Aider => "Git-Native AI Pair Programmer CLI",
             AgentType::Custom => "Native PowerShell / Bash Session",
         }
     }
@@ -246,6 +321,9 @@ impl AgentType {
             AgentType::Claude => p.status_needs_you,
             AgentType::OpenCode => p.accent_secondary,
             AgentType::Hermes => p.status_working,
+            AgentType::Codex => p.status_done,
+            AgentType::Gemini => p.accent_bright,
+            AgentType::Aider => p.ansi_bright[5],
             AgentType::Custom => p.fg_muted,
         }
     }
@@ -286,6 +364,10 @@ pub struct Profile {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub secret_keys: Vec<String>,
+    #[serde(default = "default_true")]
+    pub isolate_credentials: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +451,8 @@ pub struct SavedPrompt {
     pub content: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub auto_submit: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -483,9 +567,20 @@ pub struct SnapTarget {
     pub rect: egui::Rect,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PaneLifecycle {
+    #[default]
+    Live,
+    Dormant {
+        last_exit: Option<u32>,
+        snapshot_lines: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaneState {
     pub id: String,
+    #[serde(skip)]
     pub session_id: String,
     pub agent: AgentType,
     #[allow(dead_code)]
@@ -500,15 +595,62 @@ pub struct PaneState {
     pub floating_rect: PaneRect,
     pub z_index: u32,
     pub font_size: f32,
+    #[serde(default)]
+    pub lifecycle: PaneLifecycle,
+    #[serde(default)]
+    pub policy: ExecutionPolicy,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub role_alias: Option<String>,
+    #[serde(default)]
+    pub custom_title: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: String,
     pub name: String,
     pub layout: Option<LayoutNode>,
     pub panes: HashMap<String, PaneState>,
     pub active_pane_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionTelemetrySummary {
+    pub wall_elapsed_secs: u64,
+    pub active_working_secs: u64,
+    pub turn_count: u32,
+    pub estimated_cost_usd: Option<f64>,
+    pub tokens_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardinalDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollisionPeer {
+    pub branch: String,
+    pub cwd: String,
+    pub agent_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCollision {
+    pub rel_path: String,
+    pub has_conflict: bool,
+    pub peers: Vec<CollisionPeer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollisionReport {
+    pub collisions_by_cwd: HashMap<String, Vec<FileCollision>>,
+    pub shared_cwds: HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -569,6 +711,9 @@ impl Default for NewProjectWizardState {
         agent_windows.insert(AgentType::Claude, 0);
         agent_windows.insert(AgentType::OpenCode, 0);
         agent_windows.insert(AgentType::Hermes, 0);
+        agent_windows.insert(AgentType::Codex, 0);
+        agent_windows.insert(AgentType::Gemini, 0);
+        agent_windows.insert(AgentType::Aider, 0);
 
         let default_dir = dirs::desktop_dir()
             .or_else(dirs::home_dir)

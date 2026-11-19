@@ -1,6 +1,6 @@
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::theme::{palette, with_alpha};
+use crate::theme::{paint_focus_ring, palette, with_alpha};
 use crate::types::AgentActivityState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,11 @@ pub enum Icon {
     Bolt,
     Help,
     External,
+    Shield,
+    HandOff,
+    SplitDiff,
+    Sun,
+    Contrast,
 }
 
 fn paint_arc(
@@ -286,13 +291,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 Pos2::new(c.x + r * 0.22, c.y - r * 0.22),
                 Vec2::new(r * 1.35, r * 1.25),
             );
-            painter.rect_stroke(
-                b2,
-                egui::CornerRadius::same(2),
-                Stroke::new(sw * 0.85, with_alpha(color, 160)),
-                StrokeKind::Inside,
-            );
-            painter.rect_filled(b1, egui::CornerRadius::same(2), palette().bg_card);
+            // Draw only the unoccluded top-right portion of b2 so no opaque background patch is required
+            let back_stroke = Stroke::new(sw * 0.85, with_alpha(color, 160));
+            painter.add(egui::Shape::line(
+                vec![
+                    Pos2::new(b2.left(), b1.top()),
+                    Pos2::new(b2.left(), b2.top()),
+                    Pos2::new(b2.right(), b2.top()),
+                    Pos2::new(b2.right(), b2.bottom()),
+                    Pos2::new(b1.right(), b2.bottom()),
+                ],
+                back_stroke,
+            ));
             painter.rect_stroke(b1, egui::CornerRadius::same(2), stroke, StrokeKind::Inside);
         }
         Icon::FloatWindow => {
@@ -391,6 +401,97 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([Pos2::new(c.x - r * 0.05, p2.y), p2], stroke);
             painter.line_segment([Pos2::new(p2.x, c.y + r * 0.05), p2], stroke);
         }
+        Icon::Shield => {
+            let pts = vec![
+                Pos2::new(c.x, c.y - r * 0.85),
+                Pos2::new(c.x + r * 0.72, c.y - r * 0.56),
+                Pos2::new(c.x + r * 0.72, c.y + r * 0.04),
+                Pos2::new(c.x, c.y + r * 0.88),
+                Pos2::new(c.x - r * 0.72, c.y + r * 0.04),
+                Pos2::new(c.x - r * 0.72, c.y - r * 0.56),
+                Pos2::new(c.x, c.y - r * 0.85),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.28, c.y + r * 0.04),
+                    Pos2::new(c.x - r * 0.04, c.y + r * 0.28),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.04, c.y + r * 0.28),
+                    Pos2::new(c.x + r * 0.34, c.y - r * 0.18),
+                ],
+                stroke,
+            );
+        }
+        Icon::HandOff => {
+            let src = Pos2::new(c.x - r * 0.62, c.y + r * 0.38);
+            let dst = Pos2::new(c.x + r * 0.62, c.y + r * 0.38);
+            painter.circle_stroke(src, r * 0.22, stroke);
+            painter.circle_filled(dst, r * 0.24, color);
+            let arc_c = Pos2::new(c.x, c.y + r * 0.20);
+            let arc_r = r * 0.68;
+            let end_ang = std::f32::consts::PI * 1.85;
+            paint_arc(
+                painter,
+                arc_c,
+                arc_r,
+                std::f32::consts::PI * 1.15,
+                end_ang,
+                12,
+                stroke,
+            );
+            let tip = Pos2::new(
+                arc_c.x + arc_r * end_ang.cos(),
+                arc_c.y + arc_r * end_ang.sin(),
+            );
+            painter.line_segment([tip, Pos2::new(tip.x - r * 0.32, tip.y - r * 0.14)], stroke);
+            painter.line_segment([tip, Pos2::new(tip.x + r * 0.08, tip.y - r * 0.34)], stroke);
+        }
+        Icon::SplitDiff => {
+            let b = Rect::from_center_size(c, Vec2::new(r * 1.85, r * 1.65));
+            painter.rect_stroke(b, egui::CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment([Pos2::new(c.x, b.top()), Pos2::new(c.x, b.bottom())], stroke);
+            let lx = c.x - r * 0.46;
+            painter.line_segment(
+                [Pos2::new(lx - r * 0.22, c.y), Pos2::new(lx + r * 0.22, c.y)],
+                stroke,
+            );
+            let rx = c.x + r * 0.46;
+            painter.line_segment(
+                [Pos2::new(rx - r * 0.22, c.y), Pos2::new(rx + r * 0.22, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(rx, c.y - r * 0.22), Pos2::new(rx, c.y + r * 0.22)],
+                stroke,
+            );
+        }
+        Icon::Sun => {
+            painter.circle_stroke(c, r * 0.38, stroke);
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let p1 = Pos2::new(c.x + r * 0.60 * ang.cos(), c.y + r * 0.60 * ang.sin());
+                let p2 = Pos2::new(c.x + r * 0.88 * ang.cos(), c.y + r * 0.88 * ang.sin());
+                painter.line_segment([p1, p2], stroke);
+            }
+        }
+        Icon::Contrast => {
+            let cr_r = r * 0.78;
+            painter.circle_stroke(c, cr_r, stroke);
+            let steps = 12;
+            let mut pts = Vec::with_capacity(steps + 2);
+            pts.push(c);
+            for i in 0..=steps {
+                let ang =
+                    -std::f32::consts::FRAC_PI_2 + (i as f32 / steps as f32) * std::f32::consts::PI;
+                pts.push(Pos2::new(c.x + cr_r * ang.cos(), c.y + cr_r * ang.sin()));
+            }
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
     }
 }
 
@@ -403,10 +504,16 @@ pub fn ui_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> egui::Resp
     resp
 }
 
-/// Sleek Apple-grade icon button with smooth hover surface & pointer cursor
-pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tooltip: &str) -> bool {
+/// Sleek Apple-grade icon button with customizable padding, returning full egui::Response
+pub fn icon_button_ex(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    pad: f32,
+    color: Color32,
+    tooltip: &str,
+) -> egui::Response {
     let p = palette();
-    let pad = 6.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size + pad * 2.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -421,56 +528,108 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tooltip: 
                 StrokeKind::Inside,
             );
         }
-        let icon_col = if resp.hovered() { p.fg_primary } else { color };
+        let icon_col = if resp.hovered() || resp.has_focus() {
+            p.fg_primary
+        } else {
+            color
+        };
         paint_icon(ui.painter(), rect.shrink(pad), icon, icon_col);
+        paint_focus_ring(ui, rect, 6, &resp);
     }
-    let resp = if tooltip.is_empty() {
+    if tooltip.is_empty() {
         resp
     } else {
         resp.on_hover_text(tooltip)
-    };
-    resp.clicked()
+    }
 }
 
-/// Herdr-inspired Animated Status Orb (`Working` pulse, `NeedsYou` beacon, `Done` glow, `Idle` dot)
-pub fn ui_status_orb(ui: &mut Ui, state: AgentActivityState) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+/// Sleek Apple-grade icon button with customizable padding, hover surface & pointer cursor
+pub fn icon_button_with_pad(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    pad: f32,
+    color: Color32,
+    tooltip: &str,
+) -> bool {
+    icon_button_ex(ui, icon, size, pad, color, tooltip).clicked()
+}
+
+/// Sleek Apple-grade icon button with smooth hover surface & pointer cursor
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, tooltip: &str) -> bool {
+    icon_button_with_pad(ui, icon, size, 6.0, color, tooltip)
+}
+
+/// Herdr-inspired Animated Status Orb with configurable size and reduced-motion support
+pub fn ui_status_orb_with_motion(
+    ui: &mut Ui,
+    state: AgentActivityState,
+    size: f32,
+    reduced_motion: bool,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let c = rect.center();
     let col = state.color();
-    let t = ui.input(|i| i.time) as f32;
+    let scale = (size / 12.0).max(0.5);
 
     match state {
         AgentActivityState::Working => {
-            let phase = ((t * 3.8).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
-            let halo_r = 3.2 + phase * 2.8;
-            let halo_a = ((1.0 - phase) * 110.0) as u8;
-            ui.painter()
-                .circle_filled(c, halo_r, with_alpha(col, halo_a));
-            ui.painter().circle_filled(c, 3.0, col);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(80));
+            if reduced_motion {
+                ui.painter()
+                    .circle_filled(c, 4.4 * scale, with_alpha(col, 55));
+                ui.painter().circle_filled(c, 3.0 * scale, col);
+            } else {
+                let t = ui.input(|i| i.time) as f32;
+                let phase = ((t * 3.8).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+                let halo_r = (3.2 + phase * 2.8) * scale;
+                let halo_a = ((1.0 - phase) * 110.0) as u8;
+                ui.painter()
+                    .circle_filled(c, halo_r, with_alpha(col, halo_a));
+                ui.painter().circle_filled(c, 3.0 * scale, col);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+            }
         }
         AgentActivityState::NeedsYou => {
-            let phase = ((t * 5.2).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
-            ui.painter()
-                .circle_filled(c, 5.4, with_alpha(col, (50.0 + phase * 90.0) as u8));
-            ui.painter().circle_filled(c, 3.4, col);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(80));
+            if reduced_motion {
+                ui.painter()
+                    .circle_filled(c, 5.2 * scale, with_alpha(col, 95));
+                ui.painter().circle_filled(c, 3.4 * scale, col);
+            } else {
+                let t = ui.input(|i| i.time) as f32;
+                let phase = ((t * 5.2).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+                ui.painter().circle_filled(
+                    c,
+                    5.4 * scale,
+                    with_alpha(col, (50.0 + phase * 90.0) as u8),
+                );
+                ui.painter().circle_filled(c, 3.4 * scale, col);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+            }
         }
         AgentActivityState::Done => {
-            ui.painter().circle_filled(c, 4.6, with_alpha(col, 50));
-            ui.painter().circle_filled(c, 3.0, col);
+            ui.painter()
+                .circle_filled(c, 4.6 * scale, with_alpha(col, 50));
+            ui.painter().circle_filled(c, 3.0 * scale, col);
         }
         AgentActivityState::Idle => {
-            ui.painter()
-                .circle_stroke(c, 2.8, Stroke::new(1.2, with_alpha(col, 200)));
+            ui.painter().circle_stroke(
+                c,
+                2.8 * scale,
+                Stroke::new((1.2 * scale).clamp(0.9, 1.8), with_alpha(col, 200)),
+            );
         }
         AgentActivityState::Exited(_) => {
-            ui.painter().circle_filled(c, 3.0, col);
+            ui.painter().circle_filled(c, 3.0 * scale, col);
         }
     }
+}
+
+/// Herdr-inspired Animated Status Orb (`Working` pulse, `NeedsYou` beacon, `Done` glow, `Idle` dot)
+pub fn ui_status_orb(ui: &mut Ui, state: AgentActivityState) {
+    ui_status_orb_with_motion(ui, state, 12.0, false);
 }

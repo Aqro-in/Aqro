@@ -1,44 +1,63 @@
-use egui::{Context, CornerRadius, Key, Margin, Modifiers, Pos2, RichText, Stroke};
-use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver};
+use egui::{Context, CornerRadius, Key, Modifiers, Order, Pos2, RichText, Stroke};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::managers::agents::AgentDetector;
-use crate::managers::git::{provision_git_worktree, GitEvent, GitRequest, GitWorker};
+use crate::managers::agents::{resolve_binary_path, AgentDetector};
+use crate::managers::audit::{AuditEventKind, AuditLogger};
+use crate::managers::git::{provision_git_worktree_from, GitEvent, GitRequest, GitWorker};
+use crate::managers::policy::evaluate_command_risk;
 use crate::managers::profiles::ProfileManager;
 use crate::managers::projects::{normalize_key, ProjectManager};
-use crate::managers::prompts::PromptVaultManager;
-use crate::managers::pty::PtyManager;
+use crate::managers::prompts::{PromptContext, PromptVaultManager};
+use crate::managers::pty::{PtyManager, TerminalSession};
+use crate::managers::session_store::{
+    resolve_native_resume_args, SessionStore, MAX_SNAPSHOT_LINES,
+};
 use crate::managers::skills::SkillLibrary;
 use crate::managers::tasks::TaskBoardManager;
+use crate::managers::{apply_no_window, aqro_home, system32_exe};
 use crate::theme::{apply_theme_visuals, install_fonts_once, paint_modal_scrim, palette};
 use crate::tiling::WorkspaceManager;
 use crate::types::{
-    AgentActivityState, AgentTask, AgentType, GitCommit, GitStatus, NewProjectWizardState, Project,
-    SplitDirection, SquadPreset, ThemePreset, WorkspaceMode,
+    AgentActivityState, AgentTask, AgentType, CardinalDir, CollisionReport, ExecutionPolicy,
+    GitCommit, GitStatus, KanbanStatus, NewProjectWizardState, PaneLifecycle, PaneState, Project,
+    RiskLevel, SplitDirection, SquadPreset, ThemePreset, WorkspaceMode,
 };
 use crate::ui::board_view::{render_board_view, BoardAction, BoardUiState};
+use crate::ui::diff_viewer::DiffStudioAction;
 use crate::ui::drawers::{
-    render_diff_modal, render_git_drawer, render_scratchpad_drawer, DiffModalState,
-    GitDrawerAction, GitUiState, ScratchpadAction, ScratchpadUiState,
+    render_diff_modal, render_git_drawer, render_scratchpad_drawer, render_template_preview_modal,
+    DiffModalState, GitDrawerAction, GitUiState, ScratchpadAction, ScratchpadUiState,
+    TemplatePreviewState,
 };
 use crate::ui::header::{
     handle_frameless_resize_edges, render_header, render_workspace_bar, FleetSummary,
     HeaderAction, WorkspaceBarAction,
 };
+use crate::ui::link_detector::{open_safe_external_url, resolve_link_file};
 use crate::ui::modals::{
-    render_broadcast_modal, render_command_palette, render_launcher_modal, render_profiles_modal,
-    render_project_wizard, render_quit_confirm_modal, render_shortcuts_modal,
-    render_skill_library_modal, BroadcastState, LauncherState, PaletteCommand, PaletteState,
-    ProfilesModalState, SkillModalState,
+    render_audit_log_modal, render_broadcast_modal, render_handoff_modal, render_launcher_modal,
+    render_omni_spotlight, render_profiles_modal, render_project_wizard, render_quit_confirm_modal,
+    render_shortcuts_modal, render_skill_library_modal, AuditLogModalState, BroadcastState,
+    HandoffAction, HandoffModalState, LauncherState, PaletteCommand, PaletteState,
+    ProfilesModalState, SkillModalState, SpotlightAction, SpotlightContext,
 };
 use crate::ui::sidebar::{collect_fleet_entries, render_project_sidebar, SidebarAction};
 use crate::ui::terminal_view::{terminal_canvas_id, PaneUiState};
 use crate::ui::thread_view::{render_thread_view, ThreadAction, ThreadUiState};
-use crate::ui::tiling_grid::{render_tiling_grid, DragSnapState, GridAction};
+use crate::ui::tiling_grid::{render_tiling_grid, DragSnapState, GridAction, WakeStrategy};
+
+#[derive(Clone, Debug)]
+enum ProfileSelection {
+    AutoDefault,
+    Explicit(Option<String>),
+}
 
 pub struct PendingBrief {
     pub session_id: String,
+    pub pane_id: String,
     pub brief: String,
     pub min_ready_at: Instant,
     pub deadline_at: Instant,
@@ -47,12 +66,30 @@ pub struct PendingBrief {
 struct WorktreeJobResult {
     ws_id: String,
     agent: AgentType,
-    profile_id: Option<String>,
+    profile_sel: ProfileSelection,
     base_cwd: String,
     args: Vec<String>,
     split_dir: SplitDirection,
+    policy: ExecutionPolicy,
+    base_branch: Option<String>,
     kanban_task: Option<AgentTask>,
+    pending_brief_text: Option<String>,
     outcome: Result<(String, String), String>,
+}
+
+struct PendingWorktreeJob {
+    task_id: Option<String>,
+    rx: Receiver<WorktreeJobResult>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShippedWorktreeCleanup {
+    pub task_id: String,
+    pub repo_cwd: String,
+    pub wt_path: String,
+    pub branch: String,
+    pub dirty_count: usize,
+    pub unmerged_commits: usize,
 }
 
 pub struct AqroApp {
@@ -66,6 +103,8 @@ pub struct AqroApp {
     pub pty_mgr: PtyManager,
     pub git_worker: GitWorker,
     pub ws_mgr: WorkspaceManager,
+    pub session_store: SessionStore,
+    pub audit_logger: AuditLogger,
 
     // Studio Mode & Theme State
     pub mode: WorkspaceMode,
@@ -79,7 +118,16 @@ pub struct AqroApp {
     pub board_ui: BoardUiState,
     pub thread_ui: ThreadUiState,
     pub pending_briefs: Vec<PendingBrief>,
-    worktree_rx: Option<Receiver<WorktreeJobResult>>,
+    worktree_jobs: Vec<PendingWorktreeJob>,
+    last_focus_sync: (String, Option<String>, WorkspaceMode),
+    pub collision_report: CollisionReport,
+    pub pending_shipped_safety_task_id: Option<String>,
+    pub shipped_cleanup_confirm: Option<ShippedWorktreeCleanup>,
+    pub last_collision_poll: Instant,
+    pub last_session_save: Instant,
+    pub session_dirty: bool,
+    pub landmark_focus_idx: usize,
+    landmark_cycled_this_frame: bool,
 
     // Drawers & Modals
     pub is_git_open: bool,
@@ -100,6 +148,9 @@ pub struct AqroApp {
     pub profiles_modal: ProfilesModalState,
     pub broadcast_modal: BroadcastState,
     pub palette_ui: PaletteState,
+    pub audit_modal: AuditLogModalState,
+    pub handoff_modal: HandoffModalState,
+    pub template_preview: Option<TemplatePreviewState>,
     pub shortcuts_open: bool,
     pub quit_confirm_open: bool,
     pub allow_immediate_quit: bool,
@@ -113,43 +164,108 @@ impl AqroApp {
     }
 
     pub fn new_with_ctx(egui_ctx: Context) -> Self {
+        Self::init_with_home(egui_ctx, aqro_home(), true)
+    }
+
+    #[allow(dead_code)]
+    pub fn new_with_ctx_and_home(egui_ctx: Context, home_dir: PathBuf) -> Self {
+        Self::init_with_home(egui_ctx, home_dir, false)
+    }
+
+    fn init_with_home(egui_ctx: Context, home_dir: PathBuf, use_keyring: bool) -> Self {
         install_fonts_once(&egui_ctx);
 
-        let task_mgr = TaskBoardManager::new();
+        let mut task_mgr = TaskBoardManager::with_dir(home_dir.clone());
+        let session_store = SessionStore::with_dir(home_dir.clone());
+        let audit_logger = AuditLogger::with_dir(home_dir.clone());
+
+        let (ws_mgr, initial_mode) = if task_mgr.settings.restore_sessions {
+            if let Some(persisted) = session_store.load_state() {
+                let mode = persisted.mode;
+                let mut mgr = WorkspaceManager::from_persisted(persisted);
+                let mut restored_pane_ids = HashSet::new();
+                for ws in &mut mgr.workspaces {
+                    for (pane_id, pane) in ws.panes.iter_mut() {
+                        restored_pane_ids.insert(pane_id.clone());
+                        if let PaneLifecycle::Dormant { snapshot_lines, .. } = &mut pane.lifecycle {
+                            *snapshot_lines = session_store.load_pane_snapshot(pane_id);
+                        }
+                    }
+                }
+                let mut links_changed = false;
+                for t in &mut task_mgr.tasks {
+                    if let Some(ref pid) = t.linked_pane_id {
+                        if !restored_pane_ids.contains(pid) {
+                            t.linked_pane_id = None;
+                            t.linked_ws_id = None;
+                            links_changed = true;
+                        }
+                    }
+                }
+                if links_changed {
+                    task_mgr.save_tasks();
+                }
+                (mgr, mode)
+            } else {
+                task_mgr.clear_all_runtime_links();
+                (WorkspaceManager::new(), WorkspaceMode::Code)
+            }
+        } else {
+            task_mgr.clear_all_runtime_links();
+            (WorkspaceManager::new(), WorkspaceMode::Code)
+        };
+
         let initial_theme = task_mgr.settings.theme;
         let initial_collapsed = task_mgr.settings.sidebar_collapsed;
+        let default_policy = task_mgr.settings.default_policy;
         apply_theme_visuals(&egui_ctx, initial_theme);
 
-        let project_mgr = ProjectManager::new();
+        let project_mgr = ProjectManager::with_dir(home_dir.clone());
         let initial_cwd = project_mgr
             .list()
-            .first()
-            .map(|p| p.path.clone())
+            .into_iter()
+            .find(|p| Path::new(&p.path).is_dir())
+            .map(|p| p.path)
             .unwrap_or_else(|| {
                 std::env::current_dir()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                    .unwrap_or_else(|_| PathBuf::from("."))
                     .to_string_lossy()
                     .to_string()
             });
 
-        let vault_mgr = PromptVaultManager::new();
+        let profile_mgr = ProfileManager::with_dir_and_keyring(home_dir.clone(), use_keyring);
+        let vault_mgr = PromptVaultManager::with_dir(home_dir.clone());
+        let skill_lib = SkillLibrary::with_dir(home_dir.join("skills"));
         let initial_scratchpad = vault_mgr.load_scratchpad();
         let git_worker = GitWorker::new(egui_ctx.clone());
         git_worker.send(GitRequest::Refresh {
             cwd: initial_cwd.clone(),
         });
 
+        let last_focus_sync = (
+            ws_mgr.active_workspace_id.clone(),
+            ws_mgr.active().active_pane_id.clone(),
+            initial_mode,
+        );
+        let mut git_ui = GitUiState::new();
+        git_ui.scoped_cwd = initial_cwd.clone();
+        let mut launcher = LauncherState::default();
+        launcher.policy = default_policy;
+        let now = Instant::now();
+
         Self {
             agent_detector: AgentDetector::new(),
-            profile_mgr: ProfileManager::new(),
+            profile_mgr,
             project_mgr,
             vault_mgr,
-            skill_lib: SkillLibrary::new(),
+            skill_lib,
             task_mgr,
             pty_mgr: PtyManager::new(egui_ctx),
             git_worker,
-            ws_mgr: WorkspaceManager::new(),
-            mode: WorkspaceMode::Code,
+            ws_mgr,
+            session_store,
+            audit_logger,
+            mode: initial_mode,
             theme: initial_theme,
             sidebar_collapsed: initial_collapsed,
             sidebar_filter: String::new(),
@@ -160,28 +276,45 @@ impl AqroApp {
             board_ui: BoardUiState::default(),
             thread_ui: ThreadUiState::new(),
             pending_briefs: Vec::new(),
-            worktree_rx: None,
+            worktree_jobs: Vec::new(),
+            last_focus_sync,
+            collision_report: CollisionReport::default(),
+            pending_shipped_safety_task_id: None,
+            shipped_cleanup_confirm: None,
+            last_collision_poll: now,
+            last_session_save: now,
+            session_dirty: false,
+            landmark_focus_idx: 2,
+            landmark_cycled_this_frame: false,
             is_git_open: false,
             git_status: GitStatus::default(),
             git_commits: Vec::new(),
             git_branches: Vec::new(),
-            git_ui: GitUiState::new(),
+            git_ui,
             last_git_cwd: initial_cwd,
-            last_git_poll: Instant::now(),
+            last_git_poll: now,
             is_scratchpad_open: false,
             scratchpad_ui: ScratchpadUiState::new(initial_scratchpad),
-            launcher: LauncherState::default(),
+            launcher,
             wizard_open: false,
             wizard_state: NewProjectWizardState::default(),
             skill_modal: SkillModalState::default(),
             profiles_modal: ProfilesModalState::default(),
             broadcast_modal: BroadcastState::default(),
             palette_ui: PaletteState::default(),
+            audit_modal: AuditLogModalState::default(),
+            handoff_modal: HandoffModalState::default(),
+            template_preview: None,
             shortcuts_open: false,
             quit_confirm_open: false,
             allow_immediate_quit: false,
             toast: None,
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn uses_os_keyring(&self) -> bool {
+        self.profile_mgr.uses_os_keyring()
     }
 
     fn active_cwd(&self) -> String {
@@ -191,6 +324,10 @@ impl AqroApp {
             .unwrap_or_else(|| self.fallback_cwd.clone())
     }
 
+    fn is_terminal_visible(&self) -> bool {
+        self.mode != WorkspaceMode::Board && !self.any_window_modal_open()
+    }
+
     fn any_window_modal_open(&self) -> bool {
         self.launcher.open
             || self.wizard_open
@@ -198,26 +335,95 @@ impl AqroApp {
             || self.profiles_modal.open
             || self.broadcast_modal.open
             || self.palette_ui.open
+            || self.audit_modal.open
+            || self.handoff_modal.open
+            || self.template_preview.as_ref().is_some_and(|t| t.open)
             || self.shortcuts_open
             || self.quit_confirm_open
             || self.git_ui.diff_modal.is_some()
+            || self.shipped_cleanup_confirm.is_some()
     }
 
     fn any_modal_open(&self) -> bool {
         self.any_window_modal_open() || self.renaming_ws.is_some()
     }
 
+    fn close_non_quit_modals(&mut self) {
+        self.launcher.open = false;
+        self.wizard_open = false;
+        self.skill_modal.open = false;
+        self.skill_modal.confirm_delete_skill = None;
+        self.profiles_modal.open = false;
+        self.profiles_modal.confirm_delete_id = None;
+        self.broadcast_modal.open = false;
+        self.palette_ui.open = false;
+        self.audit_modal.open = false;
+        self.handoff_modal.open = false;
+        self.template_preview = None;
+        self.shortcuts_open = false;
+        self.git_ui.diff_modal = None;
+        self.git_ui.diff_confirm_discard = false;
+        self.shipped_cleanup_confirm = None;
+        self.pending_shipped_safety_task_id = None;
+        self.renaming_ws = None;
+    }
+
+    fn is_any_terminal_canvas_id(&self, id: egui::Id) -> bool {
+        self.ws_mgr
+            .workspaces
+            .iter()
+            .any(|ws| ws.panes.keys().any(|pid| terminal_canvas_id(pid) == id))
+    }
+
     /// True if any non-terminal input widget (e.g., Sidebar filter, Git commit box, Scratchpad, Search) holds focus
     fn non_terminal_widget_focused(&self, ctx: &Context) -> bool {
-        let active_term_canvas = self
-            .ws_mgr
-            .active()
-            .active_pane_id
-            .as_deref()
-            .map(terminal_canvas_id);
+        if !ctx.wants_keyboard_input() {
+            return false;
+        }
         match ctx.memory(|m| m.focused()) {
             None => false,
-            Some(fid) => Some(fid) != active_term_canvas,
+            Some(fid) => !self.is_any_terminal_canvas_id(fid),
+        }
+    }
+
+    fn sync_terminal_focus(&mut self, ctx: &Context, force: bool) {
+        let cur_ws_id = self.ws_mgr.active_workspace_id.clone();
+        let cur_pane_id = self.ws_mgr.active().active_pane_id.clone();
+        let cur_state = (cur_ws_id, cur_pane_id.clone(), self.mode);
+
+        if self.any_modal_open() {
+            return;
+        }
+
+        let changed = cur_state != self.last_focus_sync;
+        self.last_focus_sync = cur_state;
+
+        if !changed && !force {
+            return;
+        }
+        if self.mode != WorkspaceMode::Code {
+            return;
+        }
+        if !force && self.non_terminal_widget_focused(ctx) {
+            return;
+        }
+
+        if let Some(pid) = cur_pane_id {
+            let search_focused = self
+                .pane_ui
+                .get(&pid)
+                .is_some_and(|st| st.search_open && st.search_was_focused);
+            if force || !search_focused {
+                ctx.memory_mut(|m| m.request_focus(terminal_canvas_id(&pid)));
+            }
+        } else {
+            ctx.memory_mut(|m| {
+                if let Some(fid) = m.focused() {
+                    if self.is_any_terminal_canvas_id(fid) {
+                        m.surrender_focus(fid);
+                    }
+                }
+            });
         }
     }
 
@@ -237,6 +443,897 @@ impl AqroApp {
         self.sidebar_collapsed = !self.sidebar_collapsed;
         self.task_mgr.settings.sidebar_collapsed = self.sidebar_collapsed;
         self.task_mgr.save_settings();
+    }
+
+    fn append_brief_to_scratchpad(&mut self, brief: &str, is_fallback: bool) {
+        if !self.scratchpad_ui.scratchpad_text.is_empty() {
+            self.scratchpad_ui.scratchpad_text.push_str("\n\n---\n\n");
+        }
+        self.scratchpad_ui.scratchpad_text.push_str(brief);
+        self.scratchpad_ui.tab_vault = false;
+        self.scratchpad_ui.dirty = false;
+        self.scratchpad_ui.last_edit_at = None;
+        let prefix = if is_fallback {
+            "Fallback shell detected"
+        } else {
+            "System Shell detected"
+        };
+        match self
+            .vault_mgr
+            .try_save_scratchpad(&self.scratchpad_ui.scratchpad_text)
+        {
+            Ok(()) => {
+                self.show_toast(
+                    format!(
+                        "{prefix} — brief saved to Scratchpad instead of executing as shell commands"
+                    ),
+                    true,
+                );
+            }
+            Err(e) => {
+                self.show_toast(
+                    format!("{prefix} — failed saving brief to Scratchpad: {e}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    fn persist_session_state(&mut self, with_snapshots: bool) {
+        if !self.task_mgr.settings.restore_sessions {
+            return;
+        }
+        if with_snapshots {
+            for ws in &self.ws_mgr.workspaces {
+                for pane in ws.panes.values() {
+                    if matches!(pane.lifecycle, PaneLifecycle::Live) {
+                        if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
+                            let lines = sess.extract_scrollback_tail(MAX_SNAPSHOT_LINES);
+                            self.session_store.save_pane_snapshot(&pane.id, &lines);
+                        }
+                    }
+                }
+            }
+        }
+        let persisted = self
+            .ws_mgr
+            .to_persisted(self.mode, chrono::Utc::now().timestamp_millis());
+        let _ = self.session_store.save_state(&persisted);
+        self.session_dirty = false;
+        self.last_session_save = Instant::now();
+    }
+
+    fn toggle_git_drawer(&mut self) {
+        self.is_git_open = !self.is_git_open;
+        if self.is_git_open {
+            let cwd = self.active_cwd();
+            self.git_worker.send(GitRequest::Refresh { cwd: cwd.clone() });
+            self.git_worker.send(GitRequest::RefreshWorktrees { cwd });
+        }
+    }
+
+    fn open_command_palette(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        if self.palette_ui.open {
+            self.palette_ui.open = false;
+        } else {
+            self.close_non_quit_modals();
+            self.palette_ui.open = true;
+            self.palette_ui.query.clear();
+            self.palette_ui.request_focus = true;
+        }
+    }
+
+    fn toggle_skills_modal(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        if self.skill_modal.open {
+            self.skill_modal.open = false;
+            self.skill_modal.confirm_delete_skill = None;
+        } else {
+            self.close_non_quit_modals();
+            self.skill_modal.open = true;
+        }
+    }
+
+    fn toggle_profiles_modal(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        if self.profiles_modal.open {
+            self.profiles_modal.open = false;
+            self.profiles_modal.confirm_delete_id = None;
+        } else {
+            self.close_non_quit_modals();
+            self.profiles_modal.open = true;
+        }
+    }
+
+    fn toggle_audit_modal(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        if self.audit_modal.open {
+            self.audit_modal.open = false;
+        } else {
+            self.close_non_quit_modals();
+            self.audit_modal.needs_refresh = true;
+            self.audit_modal.open = true;
+        }
+    }
+
+    fn toggle_shortcuts_modal(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        if self.shortcuts_open {
+            self.shortcuts_open = false;
+        } else {
+            self.close_non_quit_modals();
+            self.shortcuts_open = true;
+        }
+    }
+
+    fn open_broadcast_modal(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        self.close_non_quit_modals();
+        self.broadcast_modal.selected_pane_ids = self
+            .ws_mgr
+            .active()
+            .panes
+            .values()
+            .filter(|pn| {
+                self.pty_mgr
+                    .get(&pn.session_id)
+                    .is_some_and(|s| s.is_exited().is_none())
+            })
+            .map(|pn| pn.id.clone())
+            .collect();
+        self.broadcast_modal.open = true;
+    }
+
+    fn find_pane_across_workspaces(&self, pane_id: &str) -> Option<PaneState> {
+        self.ws_mgr
+            .workspaces
+            .iter()
+            .find_map(|ws| ws.panes.get(pane_id).cloned())
+    }
+
+    fn find_pane_by_session(&self, session_id: &str) -> Option<PaneState> {
+        self.ws_mgr.workspaces.iter().find_map(|ws| {
+            ws.panes
+                .values()
+                .find(|p| !p.session_id.is_empty() && p.session_id == session_id)
+                .cloned()
+        })
+    }
+
+    fn summarize_text_for_audit(text: &str) -> String {
+        let single: String = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        if single.chars().count() > 140 {
+            let prefix: String = single.chars().take(139).collect();
+            format!("{prefix}…")
+        } else {
+            single
+        }
+    }
+
+    fn dispatch_text_to_session(
+        &mut self,
+        sess: &TerminalSession,
+        pane_opt: Option<&PaneState>,
+        text: &str,
+        submit_enter: bool,
+        allow_shell_commands: bool,
+        kind: AuditEventKind,
+    ) -> bool {
+        if sess.is_exited().is_some() {
+            self.show_toast("Target terminal session has exited", true);
+            return false;
+        }
+        if !allow_shell_commands && (sess.agent == AgentType::Custom || sess.is_fallback_shell) {
+            self.append_brief_to_scratchpad(text, sess.is_fallback_shell);
+            return false;
+        }
+        let policy = pane_opt
+            .map(|p| p.policy)
+            .unwrap_or(self.task_mgr.settings.default_policy);
+        let agent_name = pane_opt
+            .map(|p| p.agent.display_name())
+            .unwrap_or_else(|| sess.agent.display_name());
+        let verdict = evaluate_command_risk(text, policy);
+        let summary = Self::summarize_text_for_audit(text);
+        if verdict.should_block(policy) {
+            self.audit_logger.log(
+                AuditEventKind::PolicyBlock,
+                agent_name,
+                &sess.cwd,
+                verdict.level,
+                policy,
+                format!("Blocked ({:?}): {} — {}", verdict.level, verdict.reason, summary),
+            );
+            self.show_toast(
+                format!("Blocked by policy ({:?}): {}", verdict.level, verdict.reason),
+                true,
+            );
+            return false;
+        }
+
+        sess.paste_and_submit(text, submit_enter);
+        self.audit_logger.log(
+            kind,
+            agent_name,
+            &sess.cwd,
+            verdict.level,
+            policy,
+            summary,
+        );
+        true
+    }
+
+    fn handle_quick_reply_bytes(
+        &mut self,
+        session_id: &str,
+        bytes: &[u8],
+        confirm_override_log_only: bool,
+    ) {
+        let Some(sess) = self.pty_mgr.get(session_id) else {
+            return;
+        };
+        if sess.is_exited().is_some() {
+            return;
+        }
+        let pane_opt = self.find_pane_by_session(session_id);
+        let policy = pane_opt
+            .as_ref()
+            .map(|p| p.policy)
+            .unwrap_or(self.task_mgr.settings.default_policy);
+        let agent_name = pane_opt
+            .as_ref()
+            .map(|p| p.agent.display_name())
+            .unwrap_or_else(|| sess.agent.display_name());
+
+        if bytes == b"n\r" {
+            sess.write_bytes(bytes);
+            self.audit_logger.log(
+                AuditEventKind::QuickDeny,
+                agent_name,
+                &sess.cwd,
+                RiskLevel::Low,
+                policy,
+                "Denied interactive agent prompt (n)",
+            );
+            return;
+        }
+        if bytes == b"\x03" {
+            sess.write_bytes(bytes);
+            return;
+        }
+
+        let is_approve = bytes == b"y\r" || bytes == b"\r";
+        let snippet = sess.prompt_preview_snippet();
+        let eval_src = if is_approve {
+            snippet.as_str()
+        } else {
+            &String::from_utf8_lossy(bytes)
+        };
+        let verdict = evaluate_command_risk(eval_src, policy);
+        if !confirm_override_log_only && verdict.should_block(policy) {
+            self.audit_logger.log(
+                AuditEventKind::PolicyBlock,
+                agent_name,
+                &sess.cwd,
+                verdict.level,
+                policy,
+                format!(
+                    "Blocked risky approval ({:?}): {} — {}",
+                    verdict.level,
+                    verdict.reason,
+                    Self::summarize_text_for_audit(eval_src)
+                ),
+            );
+            self.show_toast(
+                format!(
+                    "Blocked risky approval ({:?}): {}",
+                    verdict.level, verdict.reason
+                ),
+                true,
+            );
+            return;
+        }
+
+        sess.write_bytes(bytes);
+        if is_approve {
+            self.audit_logger.log(
+                AuditEventKind::QuickApprove,
+                agent_name,
+                &sess.cwd,
+                verdict.level,
+                policy,
+                format!(
+                    "Approved prompt ({})",
+                    Self::summarize_text_for_audit(&snippet)
+                ),
+            );
+        } else {
+            self.audit_logger.log(
+                AuditEventKind::PromptDispatch,
+                agent_name,
+                &sess.cwd,
+                verdict.level,
+                policy,
+                Self::summarize_text_for_audit(&String::from_utf8_lossy(bytes)),
+            );
+        }
+    }
+
+    fn dispatch_git_request(&mut self, req: GitRequest) {
+        let def_policy = self.task_mgr.settings.default_policy;
+        match &req {
+            GitRequest::Push { cwd } => {
+                let v = evaluate_command_risk("git push", def_policy);
+                self.audit_logger.log(
+                    AuditEventKind::GitPush,
+                    "git",
+                    cwd,
+                    v.level,
+                    def_policy,
+                    "git push",
+                );
+            }
+            GitRequest::PushAndCreatePr {
+                cwd,
+                base_branch,
+                title,
+                ..
+            } => {
+                let v = evaluate_command_risk("git push", def_policy);
+                self.audit_logger.log(
+                    AuditEventKind::GitPush,
+                    "gh",
+                    cwd,
+                    v.level,
+                    def_policy,
+                    format!("Push & create PR into {base_branch}: {title}"),
+                );
+            }
+            GitRequest::MergeWorktree {
+                cwd,
+                branch,
+                base_branch,
+                squash,
+                ..
+            } => {
+                let mode = if *squash { "squash-merge" } else { "merge" };
+                self.audit_logger.log(
+                    AuditEventKind::WorktreeOp,
+                    "git",
+                    cwd,
+                    RiskLevel::Medium,
+                    def_policy,
+                    format!("Worktree {mode}: {branch} -> {base_branch}"),
+                );
+            }
+            GitRequest::RemoveWorktree {
+                cwd,
+                worktree_path,
+                delete_branch,
+            } => {
+                let risk = if delete_branch.is_some() {
+                    RiskLevel::Medium
+                } else {
+                    RiskLevel::Low
+                };
+                self.audit_logger.log(
+                    AuditEventKind::WorktreeOp,
+                    "git",
+                    cwd,
+                    risk,
+                    def_policy,
+                    format!("Remove worktree {worktree_path}"),
+                );
+            }
+            GitRequest::PruneWorktrees { cwd } => {
+                self.audit_logger.log(
+                    AuditEventKind::WorktreeOp,
+                    "git",
+                    cwd,
+                    RiskLevel::Low,
+                    def_policy,
+                    "Prune stale git worktrees",
+                );
+            }
+            _ => {}
+        }
+        self.git_worker.send(req);
+    }
+
+    fn open_handoff_for_pane(&mut self, pane_id: &str) {
+        if self.quit_confirm_open {
+            return;
+        }
+        let Some(pane) = self.find_pane_across_workspaces(pane_id) else {
+            self.show_toast("Source pane not found for handoff", true);
+            return;
+        };
+        let excerpt = match &pane.lifecycle {
+            PaneLifecycle::Live => self
+                .pty_mgr
+                .get(&pane.session_id)
+                .map(|s| s.extract_scrollback_tail(80).join("\n"))
+                .unwrap_or_default(),
+            PaneLifecycle::Dormant { snapshot_lines, .. } => {
+                let start = snapshot_lines.len().saturating_sub(80);
+                snapshot_lines[start..].join("\n")
+            }
+        };
+        let git_diff_stat = if normalize_key(&pane.cwd) == normalize_key(&self.last_git_cwd)
+            && self.git_status.repo_root.is_some()
+        {
+            let mut lines = vec![format!("Branch: {}", self.git_status.branch)];
+            for f in &self.git_status.staged {
+                lines.push(format!("  staged [{}]: {}", f.status, f.path));
+            }
+            for f in &self.git_status.unstaged {
+                lines.push(format!("  unstaged [{}]: {}", f.status, f.path));
+            }
+            for f in &self.git_status.untracked {
+                lines.push(format!("  untracked: {}", f.path));
+            }
+            if lines.len() == 1 {
+                String::new()
+            } else {
+                lines.join("\n")
+            }
+        } else {
+            String::new()
+        };
+
+        let source_label = pane
+            .custom_title
+            .as_deref()
+            .or(pane.role_alias.as_deref())
+            .unwrap_or_else(|| pane.agent.display_name())
+            .to_string();
+
+        self.close_non_quit_modals();
+        self.handoff_modal = HandoffModalState {
+            open: true,
+            source_pane_id: pane.id,
+            source_label,
+            source_cwd: pane.cwd,
+            target_mode: self.handoff_modal.target_mode,
+            target_pane_id: None,
+            spawn_agent: self.handoff_modal.spawn_agent,
+            isolate_worktree: true,
+            excerpt,
+            git_diff_stat,
+            include_diff_stat: true,
+            note: String::new(),
+            submit_enter: true,
+        };
+    }
+
+    fn wake_pane(
+        &mut self,
+        ctx: &Context,
+        pane_id: &str,
+        strategy: WakeStrategy,
+        focus_after: bool,
+    ) -> bool {
+        let Some(pane) = self.find_pane_across_workspaces(pane_id) else {
+            return false;
+        };
+        if !matches!(pane.lifecycle, PaneLifecycle::Dormant { .. }) {
+            return false;
+        }
+
+        let (spawn_agent, spawn_args) = match strategy {
+            WakeStrategy::Resume => {
+                let mut args = resolve_native_resume_args(pane.agent, &pane.cwd);
+                for a in &pane.args {
+                    if !args.contains(a) {
+                        args.push(a.clone());
+                    }
+                }
+                (pane.agent, args)
+            }
+            WakeStrategy::Fresh => {
+                let args = if pane.args.is_empty() && pane.agent != AgentType::Custom {
+                    self.profile_mgr
+                        .resolved_launch_args(pane.profile_id.as_deref())
+                } else {
+                    pane.args.clone()
+                };
+                (pane.agent, args)
+            }
+            WakeStrategy::Shell => (AgentType::Custom, Vec::new()),
+        };
+
+        let resolved_profile = if spawn_agent == AgentType::Custom {
+            None
+        } else {
+            pane.profile_id
+                .as_deref()
+                .filter(|pid| self.profile_mgr.get(pid).is_some())
+        };
+        let scoped_env = self.profile_mgr.scoped_env(resolved_profile);
+
+        match self
+            .pty_mgr
+            .spawn(spawn_agent, &pane.cwd, &spawn_args, scoped_env, 100, 30)
+        {
+            Ok(sess) => {
+                let sid = sess.id.clone();
+                let is_fb = sess.is_fallback_shell;
+                let fb_reason = sess.fallback_reason.clone();
+                self.ws_mgr.mark_pane_live(&pane.id, sid);
+                if strategy == WakeStrategy::Shell {
+                    for ws in &mut self.ws_mgr.workspaces {
+                        if let Some(p) = ws.panes.get_mut(&pane.id) {
+                            p.agent = AgentType::Custom;
+                            p.title = AgentType::Custom.short_badge().to_string();
+                            p.profile_id = None;
+                            p.profile_alias = None;
+                            p.args = Vec::new();
+                            break;
+                        }
+                    }
+                }
+                self.audit_logger.log(
+                    AuditEventKind::SessionSpawn,
+                    spawn_agent.display_name(),
+                    &pane.cwd,
+                    RiskLevel::Low,
+                    pane.policy,
+                    format!("Woke dormant pane {} ({strategy:?})", pane.id),
+                );
+                if let Some(reason) = fb_reason {
+                    self.show_toast(
+                        format!(
+                            "Failed to start '{}' ({reason}) — opened fallback system shell",
+                            spawn_agent.as_str()
+                        ),
+                        true,
+                    );
+                } else if is_fb {
+                    self.show_toast(
+                        format!(
+                            "'{}' CLI not found on PATH — opened fallback system shell",
+                            spawn_agent.as_str()
+                        ),
+                        false,
+                    );
+                }
+                self.session_dirty = true;
+                if focus_after && self.mode == WorkspaceMode::Code && !self.any_modal_open() {
+                    ctx.memory_mut(|m| m.request_focus(terminal_canvas_id(&pane.id)));
+                }
+                true
+            }
+            Err(e) => {
+                self.show_toast(e, true);
+                false
+            }
+        }
+    }
+
+    fn open_in_external_editor(&self, target: &Path, line: usize, col: Option<usize>) -> Result<(), String> {
+        let ed = self.task_mgr.settings.external_editor.trim();
+        if ed.is_empty() {
+            return Err("No external editor configured".to_string());
+        }
+        if ed.chars().any(|c| {
+            matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '%' | '!' | ';' | '$' | '\n' | '\r' | '\0' | '"'
+            )
+        }) {
+            return Err("Rejected unsafe characters in external editor setting".to_string());
+        }
+
+        let resolved_bin = if Path::new(ed).is_file() {
+            ed.to_string()
+        } else if let Some(found) = resolve_binary_path(ed) {
+            found
+        } else {
+            return Err(format!("External editor '{ed}' was not found on PATH"));
+        };
+
+        let stem = Path::new(&resolved_bin)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let target_str = target.to_string_lossy().to_string();
+        let goto_arg = format!("{target_str}:{line}:{}", col.unwrap_or(1));
+        let args: Vec<String> = if matches!(stem.as_str(), "code" | "cursor" | "windsurf" | "codium") {
+            vec!["--goto".to_string(), goto_arg]
+        } else {
+            vec![target_str]
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            let lower = resolved_bin.to_ascii_lowercase();
+            if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                validate_batch_safe_args(&resolved_bin, &args)?;
+                let mut cmd = std::process::Command::new(system32_exe("cmd.exe"));
+                cmd.args(["/D", "/S", "/C", "call", &resolved_bin]);
+                for a in &args {
+                    cmd.arg(a);
+                }
+                apply_no_window(&mut cmd);
+                cmd.spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed launching editor: {e}"))
+            } else {
+                let mut cmd = std::process::Command::new(&resolved_bin);
+                cmd.args(&args);
+                apply_no_window(&mut cmd);
+                cmd.spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed launching editor: {e}"))
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::process::Command::new(&resolved_bin)
+                .args(&args)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed launching editor: {e}"))
+        }
+    }
+
+    fn open_file_link_target(
+        &mut self,
+        path: &str,
+        line: usize,
+        col: Option<usize>,
+        external: bool,
+    ) {
+        let cur_cwd = self.active_cwd();
+        let mut resolved = resolve_link_file(&cur_cwd, path);
+        let mut base_cwd = cur_cwd.clone();
+        if resolved.is_none() {
+            for pn in self.ws_mgr.active().panes.values() {
+                if let Some(found) = resolve_link_file(&pn.cwd, path) {
+                    resolved = Some(found);
+                    base_cwd = pn.cwd.clone();
+                    break;
+                }
+            }
+        }
+
+        let Some(file_path) = resolved else {
+            self.show_toast(format!("File link not found in workspace: {path}"), true);
+            return;
+        };
+
+        if external && !self.task_mgr.settings.external_editor.trim().is_empty() {
+            match self.open_in_external_editor(&file_path, line, col) {
+                Ok(()) => {
+                    self.show_toast(
+                        format!(
+                            "Opened {}:{line} in {}",
+                            file_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(path),
+                            self.task_mgr.settings.external_editor.trim()
+                        ),
+                        false,
+                    );
+                    return;
+                }
+                Err(e) => {
+                    self.show_toast(e, true);
+                }
+            }
+        }
+
+        const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+        let Ok(raw_bytes) = std::fs::read(&file_path) else {
+            self.show_toast(format!("Failed reading file: {}", file_path.display()), true);
+            return;
+        };
+        if raw_bytes.contains(&0) {
+            self.show_toast("Binary file cannot be previewed inline", true);
+            return;
+        }
+        let truncated = raw_bytes.len() > MAX_PREVIEW_BYTES;
+        let slice = if truncated {
+            &raw_bytes[..MAX_PREVIEW_BYTES]
+        } else {
+            &raw_bytes[..]
+        };
+        let mut content = String::from_utf8_lossy(slice).into_owned();
+        if truncated {
+            content.push_str("\n... [preview truncated at 512 KB]");
+        }
+        let display_rel = file_path
+            .strip_prefix(&base_cwd)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| file_path.to_string_lossy().to_string());
+
+        self.git_ui.diff_confirm_discard = false;
+        self.git_ui.diff_modal = Some(DiffModalState::from_file_preview(
+            base_cwd,
+            display_rel,
+            content,
+            Some(line),
+        ));
+    }
+
+    fn cycle_landmark_region(&mut self, ctx: &Context, reverse: bool) {
+        self.landmark_cycled_this_frame = true;
+        let drawer_open = self.is_scratchpad_open || self.is_git_open;
+        let mut regions: Vec<usize> = vec![0, 1, 2];
+        if drawer_open {
+            regions.push(3);
+        }
+
+        let current_region = if ctx
+            .memory(|m| m.focused())
+            .is_some_and(|fid| self.is_any_terminal_canvas_id(fid))
+        {
+            2
+        } else {
+            self.landmark_focus_idx
+        };
+
+        let cur_pos = regions.iter().position(|&r| r == current_region).unwrap_or(2);
+        let next_pos = if reverse {
+            (cur_pos + regions.len() - 1) % regions.len()
+        } else {
+            (cur_pos + 1) % regions.len()
+        };
+        let target_region = regions[next_pos];
+        self.landmark_focus_idx = target_region;
+
+        let screen = ctx.screen_rect();
+        let sb_max_x = if self.sidebar_collapsed { 62.0 } else { 256.0 };
+        let drawer_min_x = (screen.right() - 420.0).max(sb_max_x + 120.0);
+
+        if target_region == 2 && self.mode == WorkspaceMode::Code {
+            if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
+                let target_id = terminal_canvas_id(&pid);
+                ctx.memory_mut(|m| {
+                    if let Some(old) = m.focused() {
+                        if old != target_id {
+                            m.surrender_focus(old);
+                        }
+                    }
+                    m.request_focus(target_id);
+                });
+                return;
+            }
+        }
+
+        let target_id: Option<egui::Id> = ctx.viewport(|vp| {
+            let mut candidates: Vec<(f32, f32, egui::Id)> = Vec::new();
+            for (layer, rects) in vp.prev_pass.widgets.layers() {
+                if !matches!(layer.order, Order::Background | Order::Middle) {
+                    continue;
+                }
+                for w in rects {
+                    if !w.enabled || !w.sense.is_focusable() || !w.interact_rect.is_positive() {
+                        continue;
+                    }
+                    let r = w.interact_rect;
+                    let c = r.center();
+                    let matches_region = match target_region {
+                        0 => c.y <= 46.0 && r.height() <= 42.0 && r.width() <= 350.0,
+                        1 => {
+                            c.x < sb_max_x
+                                && r.top() >= 44.0
+                                && r.width() <= sb_max_x
+                                && r.height() <= 80.0
+                        }
+                        2 => {
+                            c.x >= sb_max_x
+                                && (!drawer_open || c.x < drawer_min_x)
+                                && r.top() >= 44.0
+                                && r.width() <= 600.0
+                                && r.height() <= 120.0
+                        }
+                        3 => {
+                            drawer_open
+                                && c.x >= drawer_min_x
+                                && r.top() >= 44.0
+                                && r.width() <= 450.0
+                                && r.height() <= 120.0
+                        }
+                        _ => false,
+                    };
+                    if matches_region {
+                        let primary_sort = if target_region == 0 { c.x } else { c.y };
+                        let secondary_sort = if target_region == 0 { c.y } else { c.x };
+                        candidates.push((primary_sort, secondary_sort, w.id));
+                    }
+                }
+            }
+            candidates.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+            });
+            candidates.first().map(|(_, _, id)| *id)
+        });
+
+        if let Some(id) = target_id {
+            ctx.memory_mut(|m| {
+                if let Some(old) = m.focused() {
+                    if old != id {
+                        m.surrender_focus(old);
+                    }
+                }
+                m.request_focus(id);
+            });
+        }
+    }
+
+    fn remove_pane_with_cleanup(&mut self, ctx: &Context, pane_id: &str) {
+        let term_id = terminal_canvas_id(pane_id);
+        ctx.memory_mut(|m| {
+            if m.focused() == Some(term_id) {
+                m.surrender_focus(term_id);
+            }
+        });
+        self.drag_state = DragSnapState::default();
+        self.pane_ui.remove(pane_id);
+        self.pending_briefs.retain(|pb| pb.pane_id != pane_id);
+        self.task_mgr.clear_links_for_pane(pane_id);
+        self.session_store.remove_pane_snapshot(pane_id);
+        if let Some(sid) = self.ws_mgr.remove_pane(pane_id) {
+            self.pty_mgr.kill(&sid);
+        }
+        self.session_dirty = true;
+    }
+
+    fn delete_workspace_with_cleanup(&mut self, ctx: &Context, ws_id: &str) {
+        if self.ws_mgr.workspaces.len() <= 1 {
+            return;
+        }
+        if let Some(ws) = self.ws_mgr.workspaces.iter().find(|w| w.id == ws_id) {
+            let pane_ids: Vec<String> = ws.panes.keys().cloned().collect();
+            ctx.memory_mut(|m| {
+                if let Some(fid) = m.focused() {
+                    if pane_ids.iter().any(|pid| terminal_canvas_id(pid) == fid) {
+                        m.surrender_focus(fid);
+                    }
+                }
+            });
+            for pid in &pane_ids {
+                self.pane_ui.remove(pid);
+                self.session_store.remove_pane_snapshot(pid);
+            }
+            self.pending_briefs
+                .retain(|pb| !pane_ids.iter().any(|pid| pid == &pb.pane_id));
+        }
+        self.drag_state = DragSnapState::default();
+        if self
+            .renaming_ws
+            .as_ref()
+            .is_some_and(|(rid, _)| rid == ws_id)
+        {
+            self.renaming_ws = None;
+        }
+        self.task_mgr.clear_links_for_workspace(ws_id);
+        let sids = self.ws_mgr.delete_workspace(ws_id);
+        self.pty_mgr.kill_batch(&sids);
+        self.session_dirty = true;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -274,21 +1371,87 @@ impl AqroApp {
         args: Vec<String>,
         split_dir: SplitDirection,
     ) -> Option<(String, String)> {
-        let resolved_profile = profile_id.or_else(|| {
-            if agent == AgentType::Custom {
-                None
-            } else {
-                self.profile_mgr.default_for(agent).map(|p| p.id)
+        let profile_sel = match profile_id {
+            Some(pid) => ProfileSelection::Explicit(Some(pid)),
+            None => ProfileSelection::AutoDefault,
+        };
+        let default_policy = self.task_mgr.settings.default_policy;
+        self.spawn_pane_with_selection(
+            target_ws_id,
+            explicit_split_target,
+            agent,
+            profile_sel,
+            cwd,
+            worktree_branch,
+            args,
+            split_dir,
+            default_policy,
+            None,
+            false,
+        )
+        .map(|(pane_id, sid, _)| (pane_id, sid))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_pane_with_selection(
+        &mut self,
+        target_ws_id: Option<&str>,
+        explicit_split_target: Option<&str>,
+        agent: AgentType,
+        profile_sel: ProfileSelection,
+        cwd: &str,
+        worktree_branch: Option<String>,
+        args: Vec<String>,
+        split_dir: SplitDirection,
+        policy: ExecutionPolicy,
+        base_branch: Option<String>,
+        preserve_existing_toast: bool,
+    ) -> Option<(String, String, bool)> {
+        let resolved_ws_id = target_ws_id.unwrap_or(&self.ws_mgr.active_workspace_id);
+        if !self.ws_mgr.has_workspace(resolved_ws_id) {
+            self.show_toast("Target workspace no longer exists — cancelled spawn", true);
+            return None;
+        }
+
+        let resolved_profile = match profile_sel {
+            ProfileSelection::Explicit(p) => {
+                if agent == AgentType::Custom {
+                    None
+                } else {
+                    p
+                }
             }
-        });
+            ProfileSelection::AutoDefault => {
+                if agent == AgentType::Custom {
+                    None
+                } else {
+                    self.profile_mgr.default_for(agent).map(|p| p.id)
+                }
+            }
+        }
+        .filter(|pid| self.profile_mgr.get(pid).is_some());
 
         let profile_alias = resolved_profile
             .as_deref()
             .and_then(|pid| self.profile_mgr.get(pid))
             .map(|p| p.alias);
 
+        let mut final_args = if agent == AgentType::Custom {
+            Vec::new()
+        } else {
+            self.profile_mgr
+                .resolved_launch_args(resolved_profile.as_deref())
+        };
+        let caller_has_model = args
+            .iter()
+            .any(|a| a == "--model" || a == "-m" || a.starts_with("--model="));
+        if caller_has_model && final_args.len() >= 2 && final_args[0] == "--model" {
+            final_args.drain(0..2);
+        }
+        final_args.extend(args);
+
         let scoped_env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
-        match self.pty_mgr.spawn(agent, cwd, &args, scoped_env, 100, 30) {
+        match self.pty_mgr.spawn(agent, cwd, &final_args, scoped_env, 100, 30) {
             Ok(sess) => {
                 let title = match &profile_alias {
                     Some(al) => format!("{} [{al}]", agent.short_badge()),
@@ -297,6 +1460,7 @@ impl AqroApp {
                 self.fallback_cwd = sess.cwd.clone();
                 let sid = sess.id.clone();
                 let is_fb = sess.is_fallback_shell;
+                let fb_reason = sess.fallback_reason.clone();
                 let pane_id = self.ws_mgr.insert_pane_splitting_target(
                     target_ws_id,
                     explicit_split_target,
@@ -306,35 +1470,66 @@ impl AqroApp {
                     resolved_profile,
                     profile_alias,
                     sess.cwd.clone(),
-                    args,
+                    final_args,
                     split_dir,
                 );
 
                 let ws_id = target_ws_id
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| self.ws_mgr.active_workspace_id.clone());
-                if let Some(wt_br) = worktree_branch {
-                    if let Some(ws) = self.ws_mgr.workspaces.iter_mut().find(|w| w.id == ws_id) {
-                        if let Some(p) = ws.panes.get_mut(&pane_id) {
-                            p.worktree_branch = Some(wt_br);
-                        }
+                if let Some(ws) = self.ws_mgr.workspaces.iter_mut().find(|w| w.id == ws_id) {
+                    if let Some(p) = ws.panes.get_mut(&pane_id) {
+                        p.worktree_branch = worktree_branch.clone();
+                        p.policy = policy;
+                        p.base_branch = base_branch;
                     }
                 }
 
-                if is_fb {
-                    self.show_toast(
-                        format!(
-                            "'{}' CLI not found on PATH — opened fallback system shell",
-                            agent.as_str()
-                        ),
-                        false,
-                    );
+                self.audit_logger.log(
+                    AuditEventKind::SessionSpawn,
+                    agent.display_name(),
+                    &sess.cwd,
+                    if policy == ExecutionPolicy::Unrestricted {
+                        RiskLevel::Medium
+                    } else {
+                        RiskLevel::Low
+                    },
+                    policy,
+                    format!(
+                        "Spawned {} pane {pane_id}{}",
+                        agent.short_badge(),
+                        worktree_branch
+                            .as_deref()
+                            .map(|b| format!(" on {b}"))
+                            .unwrap_or_default()
+                    ),
+                );
+                self.session_dirty = true;
+
+                if !preserve_existing_toast {
+                    if let Some(reason) = fb_reason {
+                        self.show_toast(
+                            format!(
+                                "Failed to start '{}' ({reason}) — opened fallback system shell",
+                                agent.as_str()
+                            ),
+                            true,
+                        );
+                    } else if is_fb {
+                        self.show_toast(
+                            format!(
+                                "'{}' CLI not found on PATH — opened fallback system shell",
+                                agent.as_str()
+                            ),
+                            false,
+                        );
+                    }
                 }
 
                 self.git_worker.send(GitRequest::Refresh {
                     cwd: sess.cwd.clone(),
                 });
-                Some((pane_id, sid))
+                Some((pane_id, sid, is_fb))
             }
             Err(e) => {
                 self.show_toast(e, true);
@@ -450,81 +1645,128 @@ impl AqroApp {
     fn dispatch_kanban_task(&mut self, ctx: &Context, task: AgentTask) {
         let base_cwd = self.active_cwd();
         let ws_id = self.ws_mgr.active_workspace_id.clone();
+        let policy = self.task_mgr.settings.default_policy;
 
         if task.isolate_worktree {
+            self.board_ui.dispatching_ids.insert(task.id.clone());
             let (tx, rx) = mpsc::channel();
-            self.worktree_rx = Some(rx);
+            let task_id = task.id.clone();
+            self.worktree_jobs.push(PendingWorktreeJob {
+                task_id: Some(task_id.clone()),
+                rx,
+            });
             let cwd_c = base_cwd.clone();
             let slug_c = task.title.clone();
+            let base_br_c = task.base_branch.clone();
             let ctx_c = ctx.clone();
             let agent = task.agent;
+            self.audit_logger.log(
+                AuditEventKind::WorktreeOp,
+                agent.display_name(),
+                &base_cwd,
+                RiskLevel::Low,
+                policy,
+                format!("Provisioning Kanban worktree for '{}'", task.title),
+            );
             self.show_toast("Provisioning isolated Git worktree...", false);
-            std::thread::Builder::new()
+            if let Err(e) = std::thread::Builder::new()
                 .name("aqro-worktree-provision".into())
                 .spawn(move || {
-                    let outcome = provision_git_worktree(&cwd_c, &slug_c);
+                    let outcome =
+                        provision_git_worktree_from(&cwd_c, &slug_c, base_br_c.as_deref());
                     let _ = tx.send(WorktreeJobResult {
                         ws_id,
                         agent,
-                        profile_id: None,
+                        profile_sel: ProfileSelection::AutoDefault,
                         base_cwd: cwd_c,
                         args: Vec::new(),
                         split_dir: SplitDirection::Horizontal,
+                        policy,
+                        base_branch: base_br_c,
                         kanban_task: Some(task),
+                        pending_brief_text: None,
                         outcome,
                     });
                     ctx_c.request_repaint();
                 })
-                .ok();
+            {
+                self.worktree_jobs.pop();
+                self.board_ui.dispatching_ids.remove(&task_id);
+                self.show_toast(format!("Failed spawning worktree thread: {e}"), true);
+            }
             return;
         }
 
-        self.finish_kanban_spawn(ws_id, task, base_cwd, None);
+        self.finish_kanban_spawn(ws_id, task, &base_cwd, base_cwd.clone(), None, false);
     }
 
     fn finish_kanban_spawn(
         &mut self,
         ws_id: String,
         task: AgentTask,
+        base_cwd: &str,
         target_cwd: String,
         wt_branch: Option<String>,
+        preserve_existing_toast: bool,
     ) {
-        let base_cwd = self.active_cwd();
-        if let Some((pane_id, session_id)) = self.spawn_pane_in_workspace(
+        let policy = self.task_mgr.settings.default_policy;
+        let base_branch = task.base_branch.clone();
+        if let Some((pane_id, session_id, is_fb)) = self.spawn_pane_with_selection(
             Some(&ws_id),
-            task.agent,
             None,
+            task.agent,
+            ProfileSelection::AutoDefault,
             &target_cwd,
-            wt_branch,
+            wt_branch.clone(),
             Vec::new(),
             SplitDirection::Horizontal,
+            policy,
+            base_branch,
+            preserve_existing_toast,
         ) {
-            let wt_record = if target_cwd != base_cwd {
+            let wt_record = if wt_branch.is_some()
+                || normalize_key(&target_cwd) != normalize_key(base_cwd)
+            {
                 Some(target_cwd)
             } else {
                 None
             };
             self.task_mgr
-                .attach_dispatch(&task.id, ws_id, pane_id, wt_record);
+                .attach_dispatch(&task.id, ws_id, pane_id.clone(), wt_record);
+            if let Some(ref br) = wt_branch {
+                if let Some(t) = self.task_mgr.tasks.iter_mut().find(|t| t.id == task.id) {
+                    t.worktree_branch = Some(br.clone());
+                    self.task_mgr.save_tasks();
+                }
+            }
 
             let formatted_brief = format!(
                 "Task: {}\n\n{}",
                 task.title.trim(),
                 task.brief.trim()
             );
+            if task.agent == AgentType::Custom {
+                self.append_brief_to_scratchpad(&formatted_brief, false);
+                self.mode = WorkspaceMode::Code;
+                return;
+            }
             let now = Instant::now();
             self.pending_briefs.push(PendingBrief {
                 session_id,
+                pane_id,
                 brief: formatted_brief,
                 min_ready_at: now + Duration::from_millis(1200),
                 deadline_at: now + Duration::from_secs(7),
             });
 
             self.mode = WorkspaceMode::Code;
-            self.show_toast(
-                format!("Dispatched {} on '{}'", task.agent.short_badge(), task.title),
-                false,
-            );
+            self.session_dirty = true;
+            if !preserve_existing_toast && !is_fb {
+                self.show_toast(
+                    format!("Dispatched {} on '{}'", task.agent.short_badge(), task.title),
+                    false,
+                );
+            }
         }
     }
 
@@ -534,32 +1776,103 @@ impl AqroApp {
             .or_else(|| self.ws_mgr.active_pane())
             .cloned();
 
-        let (agent, prof, cwd) = match source_pane {
-            Some(p) => (p.agent, p.profile_id, p.cwd),
-            None => (AgentType::Agy, None, self.active_cwd()),
+        let (agent, prof_sel, cwd, policy, base_branch) = match source_pane {
+            Some(p) => (
+                p.agent,
+                ProfileSelection::Explicit(p.profile_id),
+                p.cwd,
+                p.policy,
+                p.base_branch,
+            ),
+            None => (
+                AgentType::Agy,
+                ProfileSelection::AutoDefault,
+                self.active_cwd(),
+                self.task_mgr.settings.default_policy,
+                None,
+            ),
         };
-        self.spawn_pane_splitting_target(
+        self.spawn_pane_with_selection(
             None,
             target_pane_id,
             agent,
-            prof,
+            prof_sel,
             &cwd,
             None,
             Vec::new(),
             dir,
+            policy,
+            base_branch,
+            false,
         );
     }
 
-    fn restart_pane(&mut self, pane_id: &str) {
+    fn restart_pane(&mut self, ctx: &Context, pane_id: &str) {
         let Some(pane) = self.ws_mgr.active().panes.get(pane_id).cloned() else {
             return;
         };
+        let before_briefs = self.pending_briefs.len();
+        self.pending_briefs
+            .retain(|pb| pb.session_id != pane.session_id && pb.pane_id != pane_id);
+        let dropped_brief = self.pending_briefs.len() != before_briefs;
+
+        self.pane_ui.remove(pane_id);
+        self.task_mgr.clear_links_for_pane(pane_id);
         self.pty_mgr.kill(&pane.session_id);
-        let env = self.profile_mgr.scoped_env(pane.profile_id.as_deref());
-        match self.pty_mgr.spawn(pane.agent, &pane.cwd, &pane.args, env, 100, 30) {
+
+        let resolved_profile = if pane.agent == AgentType::Custom {
+            None
+        } else {
+            pane.profile_id
+                .as_deref()
+                .filter(|pid| self.profile_mgr.get(pid).is_some())
+                .map(|s| s.to_string())
+        };
+        let env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
+        match self
+            .pty_mgr
+            .spawn(pane.agent, &pane.cwd, &pane.args, env, 100, 30)
+        {
             Ok(new_sess) => {
+                let is_fb = new_sess.is_fallback_shell;
+                let fb_reason = new_sess.fallback_reason.clone();
                 if let Some(p) = self.ws_mgr.active_mut().panes.get_mut(pane_id) {
                     p.session_id = new_sess.id.clone();
+                    p.lifecycle = PaneLifecycle::Live;
+                }
+                self.audit_logger.log(
+                    AuditEventKind::SessionSpawn,
+                    pane.agent.display_name(),
+                    &pane.cwd,
+                    RiskLevel::Low,
+                    pane.policy,
+                    format!("Restarted pane {pane_id}"),
+                );
+                self.session_dirty = true;
+                if dropped_brief {
+                    self.show_toast(
+                        "Pane restarted before Kanban brief was delivered — task unlinked",
+                        true,
+                    );
+                } else if let Some(reason) = fb_reason {
+                    self.show_toast(
+                        format!(
+                            "Failed to start '{}' ({reason}) — opened fallback system shell",
+                            pane.agent.as_str()
+                        ),
+                        true,
+                    );
+                } else if is_fb {
+                    self.show_toast(
+                        format!(
+                            "'{}' CLI not found on PATH — opened fallback system shell",
+                            pane.agent.as_str()
+                        ),
+                        false,
+                    );
+                }
+                if self.mode == WorkspaceMode::Code && !self.any_modal_open() {
+                    ctx.memory_mut(|m| m.request_focus(terminal_canvas_id(pane_id)));
                 }
             }
             Err(e) => self.show_toast(e, true),
@@ -567,26 +1880,53 @@ impl AqroApp {
     }
 
     fn jump_to_pane(&mut self, ws_id: &str, pane_id: &str) {
+        if self.ws_mgr.active_workspace_id != ws_id {
+            self.drag_state = DragSnapState::default();
+            self.renaming_ws = None;
+        }
         self.ws_mgr.switch_workspace(ws_id);
         self.ws_mgr.focus_pane(pane_id);
         if self.mode == WorkspaceMode::Board {
             self.mode = WorkspaceMode::Code;
         }
+        self.session_dirty = true;
     }
 
     fn open_launcher(&mut self) {
-        self.launcher.cwd = self.active_cwd();
-        if let Some(def) = self.profile_mgr.default_for(self.launcher.agent) {
-            self.launcher.profile_id = def.id;
+        if self.quit_confirm_open {
+            return;
         }
+        self.close_non_quit_modals();
+        self.agent_detector.refresh_async();
+        self.launcher.cwd = self.active_cwd();
+        self.launcher.policy = self.task_mgr.settings.default_policy;
+        self.launcher.profile_id = if self.launcher.agent == AgentType::Custom {
+            String::new()
+        } else {
+            self.profile_mgr
+                .default_for(self.launcher.agent)
+                .map(|p| p.id)
+                .unwrap_or_default()
+        };
         self.launcher.open = true;
     }
 
     fn open_project_wizard(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        self.close_non_quit_modals();
         let cur = self.active_cwd();
-        let parent = std::path::Path::new(&cur)
+        let p = Path::new(&cur);
+        let resolved = if p == Path::new(".") {
+            std::env::current_dir().unwrap_or_else(|_| p.to_path_buf())
+        } else {
+            p.to_path_buf()
+        };
+        let parent = resolved
             .parent()
-            .unwrap_or_else(|| std::path::Path::new(&cur))
+            .filter(|par| !par.as_os_str().is_empty())
+            .unwrap_or(&resolved)
             .to_string_lossy()
             .to_string();
         self.wizard_state = NewProjectWizardState {
@@ -598,29 +1938,48 @@ impl AqroApp {
 
     fn open_existing_folder(&mut self) {
         let cur = self.active_cwd();
-        if let Some(picked) = rfd::FileDialog::new().set_directory(&cur).pick_folder() {
+        let mut dlg = rfd::FileDialog::new();
+        if Path::new(&cur).is_dir() {
+            dlg = dlg.set_directory(&cur);
+        }
+        if let Some(picked) = dlg.pick_folder() {
             let path_str = picked.to_string_lossy().to_string();
-            let folder_name = picked
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Project".to_string());
-            self.project_mgr
-                .register(Some(&folder_name), &path_str, AgentType::Agy, Vec::new());
-            let ws_id = self.ws_mgr.create_workspace(Some(&folder_name));
-            self.mode = WorkspaceMode::Code;
-            self.spawn_pane_in_workspace(
-                Some(&ws_id),
-                AgentType::Agy,
-                None,
-                &path_str,
-                None,
-                Vec::new(),
-                SplitDirection::Horizontal,
-            );
+            if let Some(existing) = self.project_mgr.find_by_path(&path_str) {
+                self.select_project(existing);
+            } else {
+                let folder_name = picked
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "Project".to_string());
+                self.project_mgr
+                    .register(Some(&folder_name), &path_str, AgentType::Agy, Vec::new());
+                let ws_id = self.ws_mgr.create_workspace(Some(&folder_name));
+                self.drag_state = DragSnapState::default();
+                self.renaming_ws = None;
+                self.mode = WorkspaceMode::Code;
+                self.spawn_pane_in_workspace(
+                    Some(&ws_id),
+                    AgentType::Agy,
+                    None,
+                    &path_str,
+                    None,
+                    Vec::new(),
+                    SplitDirection::Horizontal,
+                );
+                self.session_dirty = true;
+            }
         }
     }
 
     fn select_project(&mut self, proj: Project) {
+        if !Path::new(&proj.path).is_dir() {
+            self.show_toast(
+                format!("Project folder not found on disk: {}", proj.path),
+                true,
+            );
+            return;
+        }
         self.project_mgr.register(
             Some(&proj.name),
             &proj.path,
@@ -640,20 +1999,37 @@ impl AqroApp {
             .map(|ws| ws.id.clone());
 
         if let Some(ws_id) = existing_ws_id {
+            if self.ws_mgr.active_workspace_id != ws_id {
+                self.drag_state = DragSnapState::default();
+                self.renaming_ws = None;
+            }
             self.ws_mgr.switch_workspace(&ws_id);
         } else {
             let ws_id = self.ws_mgr.create_workspace(Some(&proj.name));
-            self.spawn_pane_in_workspace(
+            self.drag_state = DragSnapState::default();
+            self.renaming_ws = None;
+            let prof_sel = match proj.default_profile_id {
+                Some(pid) => ProfileSelection::Explicit(Some(pid)),
+                None => ProfileSelection::AutoDefault,
+            };
+            let policy = self.task_mgr.settings.default_policy;
+            self.spawn_pane_with_selection(
                 Some(&ws_id),
+                None,
                 proj.default_agent,
-                proj.default_profile_id,
+                prof_sel,
                 &proj.path,
                 None,
                 Vec::new(),
                 SplitDirection::Horizontal,
+                policy,
+                None,
+                false,
             );
         }
+        self.mode = WorkspaceMode::Code;
         self.fallback_cwd = proj.path;
+        self.session_dirty = true;
     }
 
     fn handle_wizard_completed(&mut self, cfg: NewProjectWizardState) {
@@ -691,6 +2067,8 @@ impl AqroApp {
                     cfg.skills.clone(),
                 );
                 let ws_id = self.ws_mgr.create_workspace(Some(&cfg.name));
+                self.drag_state = DragSnapState::default();
+                self.renaming_ws = None;
                 self.mode = WorkspaceMode::Code;
 
                 let mut spawned_any = false;
@@ -726,6 +2104,7 @@ impl AqroApp {
                     );
                 }
                 self.ws_mgr.equalize_splits();
+                self.session_dirty = true;
 
                 self.show_toast(format!("Created & launched '{}'", cfg.name), false);
             }
@@ -756,7 +2135,10 @@ impl AqroApp {
                     SplitDirection::Horizontal,
                 );
             }
-            PaletteCommand::SwitchMode(m) => self.mode = m,
+            PaletteCommand::SwitchMode(m) => {
+                self.mode = m;
+                self.session_dirty = true;
+            }
             PaletteCommand::LaunchSquad(sq) => self.launch_squad_preset(sq),
             PaletteCommand::JumpToUrgent => {
                 if let Some((ws_id, pid)) = first_urgent {
@@ -769,35 +2151,56 @@ impl AqroApp {
             PaletteCommand::OpenLauncher => self.open_launcher(),
             PaletteCommand::NewProjectWizard => self.open_project_wizard(),
             PaletteCommand::OpenFolder => self.open_existing_folder(),
-            PaletteCommand::SplitRight => self.split_pane(None, SplitDirection::Horizontal),
-            PaletteCommand::SplitDown => self.split_pane(None, SplitDirection::Vertical),
+            PaletteCommand::ToggleSidebar => self.toggle_sidebar(),
+            PaletteCommand::SplitRight => {
+                self.mode = WorkspaceMode::Code;
+                self.split_pane(None, SplitDirection::Horizontal);
+            }
+            PaletteCommand::SplitDown => {
+                self.mode = WorkspaceMode::Code;
+                self.split_pane(None, SplitDirection::Vertical);
+            }
+            PaletteCommand::ClosePane => {
+                if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
+                    self.remove_pane_with_cleanup(ctx, &pid);
+                }
+            }
             PaletteCommand::ToggleMaximize => {
                 if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
                     self.ws_mgr.toggle_maximize(&pid);
+                    self.session_dirty = true;
                 }
             }
             PaletteCommand::ToggleFloat => {
                 if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
                     self.ws_mgr.toggle_floating(&pid);
+                    self.session_dirty = true;
                 }
             }
-            PaletteCommand::EqualizeSplits => self.ws_mgr.equalize_splits(),
-            PaletteCommand::RotateLayout => self.ws_mgr.rotate_layout(),
+            PaletteCommand::EqualizeSplits => {
+                self.ws_mgr.equalize_splits();
+                self.session_dirty = true;
+            }
+            PaletteCommand::RotateLayout => {
+                self.ws_mgr.rotate_layout();
+                self.session_dirty = true;
+            }
             PaletteCommand::NewWorkspace => {
                 self.ws_mgr.create_workspace(None);
+                self.drag_state = DragSnapState::default();
+                self.renaming_ws = None;
+                self.mode = WorkspaceMode::Code;
+                self.session_dirty = true;
             }
-            PaletteCommand::ToggleGit => self.is_git_open = !self.is_git_open,
+            PaletteCommand::ToggleGit => self.toggle_git_drawer(),
             PaletteCommand::ToggleScratchpad => {
                 self.is_scratchpad_open = !self.is_scratchpad_open;
             }
-            PaletteCommand::ToggleSkills => self.skill_modal.open = !self.skill_modal.open,
-            PaletteCommand::ToggleProfiles => self.profiles_modal.open = !self.profiles_modal.open,
-            PaletteCommand::OpenBroadcast => {
-                self.broadcast_modal.selected_pane_ids =
-                    self.ws_mgr.active().panes.keys().cloned().collect();
-                self.broadcast_modal.open = true;
-            }
-            PaletteCommand::OpenShortcuts => self.shortcuts_open = true,
+            PaletteCommand::ToggleSkills => self.toggle_skills_modal(),
+            PaletteCommand::ToggleProfiles => self.toggle_profiles_modal(),
+            PaletteCommand::OpenBroadcast => self.open_broadcast_modal(),
+            PaletteCommand::OpenAuditLog => self.toggle_audit_modal(),
+            PaletteCommand::OpenShortcuts => self.toggle_shortcuts_modal(),
         }
     }
 
@@ -812,29 +2215,87 @@ impl AqroApp {
                 || i.consume_key(Modifiers::NONE, Key::F1)
         });
         if open_pal {
-            self.palette_ui.open = !self.palette_ui.open;
-            self.palette_ui.query.clear();
-            self.palette_ui.request_focus = self.palette_ui.open;
+            self.open_command_palette();
             return;
         }
 
-        if !self.any_modal_open() {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num1)) {
-                self.mode = WorkspaceMode::Code;
+        // Allow modal toggle shortcuts to close their active topmost modal when open
+        if !self.quit_confirm_open && !self.palette_ui.open {
+            if self.audit_modal.open
+                && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::A))
+            {
+                self.audit_modal.open = false;
                 return;
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num2)) {
-                self.mode = WorkspaceMode::Board;
-                return;
-            }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num3)) {
-                self.mode = WorkspaceMode::Thread;
-                return;
+            if !self.audit_modal.open
+                && !self.handoff_modal.open
+                && !self.template_preview.as_ref().is_some_and(|t| t.open)
+            {
+                if self.shortcuts_open
+                    && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Slash))
+                {
+                    self.shortcuts_open = false;
+                    return;
+                }
+                if self.broadcast_modal.open
+                    && !self.shortcuts_open
+                    && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::B))
+                {
+                    self.broadcast_modal.open = false;
+                    return;
+                }
+                if self.profiles_modal.open
+                    && !self.shortcuts_open
+                    && !self.broadcast_modal.open
+                    && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::P))
+                {
+                    self.profiles_modal.open = false;
+                    self.profiles_modal.confirm_delete_id = None;
+                    return;
+                }
+                if self.skill_modal.open
+                    && !self.shortcuts_open
+                    && !self.broadcast_modal.open
+                    && !self.profiles_modal.open
+                    && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::S))
+                {
+                    self.skill_modal.open = false;
+                    self.skill_modal.confirm_delete_skill = None;
+                    return;
+                }
             }
         }
 
-        let text_widget_focused = self.any_modal_open() || self.non_terminal_widget_focused(ctx);
-        if text_widget_focused {
+        if self.any_modal_open() {
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num1)) {
+            self.mode = WorkspaceMode::Code;
+            self.session_dirty = true;
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num2)) {
+            self.mode = WorkspaceMode::Board;
+            self.session_dirty = true;
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num3)) {
+            self.mode = WorkspaceMode::Thread;
+            self.session_dirty = true;
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F6)) {
+            self.cycle_landmark_region(ctx, true);
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) {
+            self.cycle_landmark_region(ctx, false);
+            return;
+        }
+
+        if self.non_terminal_widget_focused(ctx) {
             return;
         }
 
@@ -843,9 +2304,7 @@ impl AqroApp {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::B)) {
-            self.broadcast_modal.selected_pane_ids =
-                self.ws_mgr.active().panes.keys().cloned().collect();
-            self.broadcast_modal.open = !self.broadcast_modal.open;
+            self.open_broadcast_modal();
             return;
         }
         if ctx.input_mut(|i| {
@@ -855,104 +2314,228 @@ impl AqroApp {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Slash)) {
-            self.shortcuts_open = !self.shortcuts_open;
+            self.toggle_shortcuts_modal();
             return;
         }
 
-        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
-        if ctx.input_mut(|i| i.consume_key(alt_shift, Key::H)) {
-            self.split_pane(None, SplitDirection::Horizontal);
-        } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::V)) {
-            self.split_pane(None, SplitDirection::Vertical);
-        } else if ctx.input_mut(|i| {
-            i.consume_key(alt_shift, Key::ArrowRight) || i.consume_key(alt_shift, Key::ArrowDown)
-        }) {
-            self.ws_mgr.move_active_spatial(true);
-        } else if ctx.input_mut(|i| {
-            i.consume_key(alt_shift, Key::ArrowLeft) || i.consume_key(alt_shift, Key::ArrowUp)
-        }) {
-            self.ws_mgr.move_active_spatial(false);
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::U)) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::U)) {
             if let Some((ws_id, pid)) = first_urgent {
                 self.jump_to_pane(&ws_id, &pid);
             }
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::T)) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::T)) {
             self.cycle_theme(ctx);
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::N)) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::A)) {
+            self.toggle_audit_modal();
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::N)) {
             self.open_launcher();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::O)) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::O)) {
             self.open_project_wizard();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::G)) {
-            self.is_git_open = !self.is_git_open;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::S)) {
-            self.skill_modal.open = !self.skill_modal.open;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::P)) {
-            self.profiles_modal.open = !self.profiles_modal.open;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::C)) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::G)) {
+            self.toggle_git_drawer();
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::S)) {
+            self.toggle_skills_modal();
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::P)) {
+            self.toggle_profiles_modal();
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::C)) {
             self.is_scratchpad_open = !self.is_scratchpad_open;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::E)) {
-            self.ws_mgr.equalize_splits();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::R)) {
-            self.ws_mgr.rotate_layout();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F)) {
-            if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
-                self.ws_mgr.toggle_floating(&pid);
-            }
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::M)) {
-            if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
-                self.ws_mgr.toggle_maximize(&pid);
-            }
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::W)) {
-            if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
-                self.pane_ui.remove(&pid);
-                if let Some(sid) = self.ws_mgr.remove_pane(&pid) {
-                    self.pty_mgr.kill(&sid);
+            return;
+        }
+
+        if self.mode == WorkspaceMode::Code {
+            let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+            let alt_ctrl = Modifiers::ALT | Modifiers::CTRL;
+            if ctx.input_mut(|i| i.consume_key(alt_ctrl, Key::ArrowLeft)) {
+                self.ws_mgr.resize_active_split(CardinalDir::Left, 0.05);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_ctrl, Key::ArrowRight)) {
+                self.ws_mgr.resize_active_split(CardinalDir::Right, 0.05);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_ctrl, Key::ArrowUp)) {
+                self.ws_mgr.resize_active_split(CardinalDir::Up, 0.05);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_ctrl, Key::ArrowDown)) {
+                self.ws_mgr.resize_active_split(CardinalDir::Down, 0.05);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::H)) {
+                self.split_pane(None, SplitDirection::Horizontal);
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::V)) {
+                self.split_pane(None, SplitDirection::Vertical);
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::ArrowLeft)) {
+                self.ws_mgr.swap_active_dir(CardinalDir::Left);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::ArrowRight)) {
+                self.ws_mgr.swap_active_dir(CardinalDir::Right);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::ArrowUp)) {
+                self.ws_mgr.swap_active_dir(CardinalDir::Up);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(alt_shift, Key::ArrowDown)) {
+                self.ws_mgr.swap_active_dir(CardinalDir::Down);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::E)) {
+                self.ws_mgr.equalize_splits();
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::R)) {
+                self.ws_mgr.rotate_layout();
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F)) {
+                if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
+                    self.ws_mgr.toggle_floating(&pid);
+                    self.session_dirty = true;
                 }
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::M)) {
+                if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
+                    self.ws_mgr.toggle_maximize(&pid);
+                    self.session_dirty = true;
+                }
+                return;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::W)) {
+                if let Some(pid) = self.ws_mgr.active().active_pane_id.clone() {
+                    self.remove_pane_with_cleanup(ctx, &pid);
+                }
+                return;
+            } else if ctx.input_mut(|i| {
+                i.consume_key(Modifiers::ALT, Key::L)
+                    || i.consume_key(Modifiers::ALT, Key::ArrowRight)
+            }) {
+                self.ws_mgr.navigate_focus_dir(CardinalDir::Right);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| {
+                i.consume_key(Modifiers::ALT, Key::H)
+                    || i.consume_key(Modifiers::ALT, Key::ArrowLeft)
+            }) {
+                self.ws_mgr.navigate_focus_dir(CardinalDir::Left);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| {
+                i.consume_key(Modifiers::ALT, Key::J)
+                    || i.consume_key(Modifiers::ALT, Key::ArrowDown)
+            }) {
+                self.ws_mgr.navigate_focus_dir(CardinalDir::Down);
+                self.session_dirty = true;
+                return;
+            } else if ctx.input_mut(|i| {
+                i.consume_key(Modifiers::ALT, Key::K)
+                    || i.consume_key(Modifiers::ALT, Key::ArrowUp)
+            }) {
+                self.ws_mgr.navigate_focus_dir(CardinalDir::Up);
+                self.session_dirty = true;
+                return;
             }
-        } else if ctx.input_mut(|i| {
-            i.consume_key(Modifiers::ALT, Key::L)
-                || i.consume_key(Modifiers::ALT, Key::J)
-                || i.consume_key(Modifiers::ALT, Key::ArrowRight)
-                || i.consume_key(Modifiers::ALT, Key::ArrowDown)
-        }) {
-            self.ws_mgr.navigate_focus(true);
-        } else if ctx.input_mut(|i| {
-            i.consume_key(Modifiers::ALT, Key::H)
-                || i.consume_key(Modifiers::ALT, Key::K)
-                || i.consume_key(Modifiers::ALT, Key::ArrowLeft)
-                || i.consume_key(Modifiers::ALT, Key::ArrowUp)
-        }) {
-            self.ws_mgr.navigate_focus(false);
-        } else {
-            let num_keys = [
-                Key::Num1,
-                Key::Num2,
-                Key::Num3,
-                Key::Num4,
-                Key::Num5,
-                Key::Num6,
-                Key::Num7,
-                Key::Num8,
-                Key::Num9,
-            ];
-            for (idx, k) in num_keys.into_iter().enumerate() {
-                if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, k)) {
+        }
+
+        let num_keys = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (idx, k) in num_keys.into_iter().enumerate() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, k)) {
+                if idx < self.ws_mgr.workspaces.len() {
                     self.ws_mgr.switch_by_index(idx);
-                    break;
+                    self.drag_state = DragSnapState::default();
+                    self.renaming_ws = None;
+                    self.session_dirty = true;
                 }
+                break;
             }
         }
     }
 
     pub fn render_ui_frame(&mut self, ctx: &Context) {
+        self.landmark_cycled_this_frame = false;
         let p = palette();
 
+        // Mark all live sessions hidden by default; visible rendered panes set true later in this frame
+        for ws in &self.ws_mgr.workspaces {
+            for pane in ws.panes.values() {
+                if !pane.session_id.is_empty() {
+                    if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
+                        sess.set_visible(false);
+                    }
+                }
+            }
+        }
+
         // Poll completed background Git Worktree provisioning jobs
-        if let Some(job) = self.worktree_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.worktree_rx = None;
+        let mut completed_jobs = Vec::new();
+        let mut pending_jobs = Vec::new();
+        for job_entry in std::mem::take(&mut self.worktree_jobs) {
+            match job_entry.rx.try_recv() {
+                Ok(job) => completed_jobs.push(job),
+                Err(TryRecvError::Empty) => pending_jobs.push(job_entry),
+                Err(TryRecvError::Disconnected) => {
+                    if let Some(tid) = job_entry.task_id {
+                        self.board_ui.dispatching_ids.remove(&tid);
+                    }
+                    self.show_toast("Worktree provisioning thread terminated unexpectedly", true);
+                }
+            }
+        }
+        self.worktree_jobs = pending_jobs;
+
+        for job in completed_jobs {
+            if let Some(ref task) = job.kanban_task {
+                self.board_ui.dispatching_ids.remove(&task.id);
+            }
+            if !self.ws_mgr.has_workspace(&job.ws_id) {
+                self.show_toast(
+                    "Target workspace was closed during worktree provisioning — cancelled spawn",
+                    true,
+                );
+                continue;
+            }
+            let mut worktree_skipped = false;
             let (target_cwd, wt_branch) = match job.outcome {
-                Ok((wt_path, br)) => (wt_path, Some(br)),
+                Ok((wt_path, br)) => {
+                    self.audit_logger.log(
+                        AuditEventKind::WorktreeOp,
+                        job.agent.display_name(),
+                        &wt_path,
+                        RiskLevel::Low,
+                        job.policy,
+                        format!("Provisioned worktree {br}"),
+                    );
+                    (wt_path, Some(br))
+                }
                 Err(e) => {
+                    worktree_skipped = true;
                     self.show_toast(
                         format!("Worktree skipped ({e}) — using active directory"),
                         true,
@@ -961,48 +2544,83 @@ impl AqroApp {
                 }
             };
             if let Some(task) = job.kanban_task {
-                self.finish_kanban_spawn(job.ws_id, task, target_cwd, wt_branch);
+                self.finish_kanban_spawn(
+                    job.ws_id,
+                    task,
+                    &job.base_cwd,
+                    target_cwd,
+                    wt_branch,
+                    worktree_skipped,
+                );
             } else {
                 self.mode = WorkspaceMode::Code;
-                self.spawn_pane_in_workspace(
+                if let Some((pane_id, session_id, is_fb)) = self.spawn_pane_with_selection(
                     Some(&job.ws_id),
+                    None,
                     job.agent,
-                    job.profile_id,
+                    job.profile_sel,
                     &target_cwd,
                     wt_branch,
                     job.args,
                     job.split_dir,
-                );
+                    job.policy,
+                    job.base_branch,
+                    worktree_skipped,
+                ) {
+                    if let Some(brief_text) = job.pending_brief_text {
+                        if job.agent == AgentType::Custom || is_fb {
+                            self.append_brief_to_scratchpad(&brief_text, is_fb);
+                        } else {
+                            let now = Instant::now();
+                            self.pending_briefs.push(PendingBrief {
+                                session_id,
+                                pane_id,
+                                brief: brief_text,
+                                min_ready_at: now + Duration::from_millis(1200),
+                                deadline_at: now + Duration::from_secs(7),
+                            });
+                        }
+                    }
+                }
             }
         }
 
-        // Dispatch queued Kanban briefs safely once the target CLI agent finishes initializing
+        // Dispatch queued Kanban / Handoff briefs safely once the target CLI agent finishes initializing
         let now = Instant::now();
         let queued = std::mem::take(&mut self.pending_briefs);
         let mut remaining = Vec::new();
         for pb in queued {
             let Some(sess) = self.pty_mgr.get(&pb.session_id) else {
+                self.task_mgr.clear_links_for_pane(&pb.pane_id);
+                self.show_toast(
+                    "Agent pane closed before Kanban brief was delivered",
+                    true,
+                );
                 continue;
             };
             if sess.is_exited().is_some() {
-                continue;
-            }
-            // SECURITY GUARD: Never execute natural-language briefs as shell commands in a fallback shell!
-            if sess.is_fallback_shell {
-                if !self.scratchpad_ui.scratchpad_text.is_empty() {
-                    self.scratchpad_ui.scratchpad_text.push_str("\n\n---\n\n");
-                }
-                self.scratchpad_ui.scratchpad_text.push_str(&pb.brief);
-                self.vault_mgr
-                    .save_scratchpad(&self.scratchpad_ui.scratchpad_text);
+                self.task_mgr.clear_links_for_pane(&pb.pane_id);
                 self.show_toast(
-                    "Fallback shell detected — brief saved to Scratchpad instead of executing as shell commands",
+                    "Agent session exited before Kanban brief was delivered",
                     true,
                 );
                 continue;
             }
+            // SECURITY GUARD: Never execute natural-language briefs as shell commands in Custom or fallback shells!
+            if sess.agent == AgentType::Custom || sess.is_fallback_shell {
+                self.append_brief_to_scratchpad(&pb.brief, sess.is_fallback_shell);
+                continue;
+            }
             if now >= pb.min_ready_at && (sess.is_ready_for_brief() || now >= pb.deadline_at) {
-                sess.paste_and_submit(&pb.brief, true);
+                let pane_opt = self.find_pane_across_workspaces(&pb.pane_id);
+                self.dispatch_text_to_session(
+                    &sess,
+                    pane_opt.as_ref(),
+                    &pb.brief,
+                    true,
+                    false,
+                    AuditEventKind::PromptDispatch,
+                );
             } else {
                 ctx.request_repaint_after(Duration::from_millis(220));
                 remaining.push(pb);
@@ -1011,13 +2629,51 @@ impl AqroApp {
         self.pending_briefs = remaining;
 
         // Collect Herdr Live Fleet Rollup across all workspaces
-        let terminal_visible = self.mode != WorkspaceMode::Board;
-        let fleet_entries = collect_fleet_entries(
+        let terminal_visible = self.is_terminal_visible();
+        let mut fleet_entries = collect_fleet_entries(
             &self.ws_mgr.workspaces,
             &self.ws_mgr.active_workspace_id,
             terminal_visible,
             &self.pty_mgr,
         );
+        for entry in &mut fleet_entries {
+            if let Some(cwd_key) = self
+                .ws_mgr
+                .workspaces
+                .iter()
+                .find(|w| w.id == entry.ws_id)
+                .and_then(|w| w.panes.get(&entry.pane_id))
+                .map(|pn| normalize_key(&pn.cwd))
+            {
+                entry.collision_count = self
+                    .collision_report
+                    .collisions_by_cwd
+                    .get(&cwd_key)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
+            }
+        }
+        let dormant_count: usize = self
+            .ws_mgr
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.panes.values())
+            .filter(|pn| matches!(pn.lifecycle, PaneLifecycle::Dormant { .. }))
+            .count();
+        let total_cost_usd: f64 = fleet_entries
+            .iter()
+            .filter_map(|e| e.telemetry.estimated_cost_usd)
+            .sum();
+        let total_turns: u32 = fleet_entries
+            .iter()
+            .map(|e| e.telemetry.turn_count)
+            .sum();
+        let unique_collision_files: BTreeSet<&str> = self
+            .collision_report
+            .collisions_by_cwd
+            .values()
+            .flat_map(|list| list.iter().map(|c| c.rel_path.as_str()))
+            .collect();
         let fleet_summary = FleetSummary {
             working_count: fleet_entries
                 .iter()
@@ -1031,9 +2687,21 @@ impl AqroApp {
                 .iter()
                 .filter(|e| e.state == AgentActivityState::Done)
                 .count(),
+            total_cost_usd,
+            total_turns,
+            collision_count: unique_collision_files.len(),
+            dormant_count,
             first_urgent: fleet_entries
                 .iter()
                 .find(|e| e.state == AgentActivityState::NeedsYou)
+                .map(|e| (e.ws_id.clone(), e.pane_id.clone())),
+            first_working: fleet_entries
+                .iter()
+                .find(|e| e.state == AgentActivityState::Working)
+                .map(|e| (e.ws_id.clone(), e.pane_id.clone())),
+            first_done: fleet_entries
+                .iter()
+                .find(|e| e.state == AgentActivityState::Done)
                 .map(|e| (e.ws_id.clone(), e.pane_id.clone())),
         };
 
@@ -1048,13 +2716,55 @@ impl AqroApp {
 
         self.handle_global_shortcuts(ctx, fleet_summary.first_urgent.clone());
 
-        // Periodic / CWD-driven non-blocking Git status sync
+        // Periodic / CWD-driven non-blocking Git status sync + Fleet Collision Radar
         let cur_cwd = self.active_cwd();
-        if cur_cwd != self.last_git_cwd || self.last_git_poll.elapsed() > Duration::from_secs(4) {
+        let cwd_changed = normalize_key(&cur_cwd) != normalize_key(&self.last_git_cwd);
+        if cwd_changed {
             self.last_git_cwd = cur_cwd.clone();
+            self.last_git_poll = Instant::now();
+            self.git_status = GitStatus::default();
+            self.git_commits.clear();
+            self.git_branches.clear();
+            self.git_ui.worktrees.clear();
+            self.git_ui.confirm_push = false;
+            self.git_ui.confirm_discard_path = None;
+            self.git_ui.confirm_remove_worktree = None;
+            self.git_ui.confirm_merge_worktree = None;
+            self.git_ui.pr_composer = None;
+            self.git_ui.remove_wt_delete_branch = false;
+            self.git_ui.commit_message.clear();
+            self.git_ui.scoped_cwd = cur_cwd.clone();
+            self.git_worker
+                .send(GitRequest::Refresh { cwd: cur_cwd.clone() });
+            if self.is_git_open || self.git_ui.active_tab == 1 {
+                self.git_worker.send(GitRequest::RefreshWorktrees {
+                    cwd: cur_cwd.clone(),
+                });
+            }
+        } else if self.last_git_poll.elapsed() > Duration::from_secs(4) {
             self.last_git_poll = Instant::now();
             self.git_worker
                 .send(GitRequest::Refresh { cwd: cur_cwd.clone() });
+        }
+
+        let fleet_cwds: Vec<String> = self
+            .ws_mgr
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.panes.values().map(|pn| pn.cwd.clone()))
+            .filter(|c| !c.trim().is_empty())
+            .collect();
+        if fleet_cwds.is_empty() {
+            if !self.collision_report.collisions_by_cwd.is_empty()
+                || !self.collision_report.shared_cwds.is_empty()
+            {
+                self.collision_report = CollisionReport::default();
+                self.git_ui.collisions = CollisionReport::default();
+            }
+        } else if cwd_changed || self.last_collision_poll.elapsed() > Duration::from_secs(4) {
+            self.last_collision_poll = Instant::now();
+            self.git_worker
+                .send(GitRequest::ScanFleetCollisions { cwds: fleet_cwds });
         }
 
         for ev in self.git_worker.poll() {
@@ -1071,21 +2781,52 @@ impl AqroApp {
                         self.git_branches = branches;
                     }
                 }
+                GitEvent::Worktrees { cwd, worktrees } => {
+                    if normalize_key(&cwd) == normalize_key(&cur_cwd) {
+                        self.git_ui.worktrees = worktrees;
+                    }
+                }
                 GitEvent::DiffLoaded {
+                    cwd,
                     title,
                     file_path,
                     diff,
                     staged,
                 } => {
-                    self.git_ui.diff_modal = Some(DiffModalState {
-                        title,
-                        file_path,
-                        diff,
-                        staged,
-                    });
+                    self.git_ui.diff_confirm_discard = false;
+                    self.git_ui.diff_modal =
+                        Some(DiffModalState::from_diff(cwd, title, file_path, diff, staged));
+                }
+                GitEvent::CommitSucceeded { cwd } => {
+                    if normalize_key(&cwd) == normalize_key(&cur_cwd) {
+                        self.git_ui.commit_message.clear();
+                    }
                 }
                 GitEvent::Notice { message, is_error } => {
                     self.show_toast(message, is_error);
+                }
+                GitEvent::WorktreeSafetyReport {
+                    id,
+                    wt_path,
+                    branch,
+                    dirty_count,
+                    unmerged_commits,
+                } => {
+                    if self.pending_shipped_safety_task_id.as_deref() == Some(id.as_str()) {
+                        self.pending_shipped_safety_task_id = None;
+                        self.shipped_cleanup_confirm = Some(ShippedWorktreeCleanup {
+                            task_id: id,
+                            repo_cwd: cur_cwd.clone(),
+                            wt_path,
+                            branch,
+                            dirty_count,
+                            unmerged_commits,
+                        });
+                    }
+                }
+                GitEvent::CollisionsUpdated(report) => {
+                    self.collision_report = report.clone();
+                    self.git_ui.collisions = report;
                 }
             }
         }
@@ -1120,31 +2861,42 @@ impl AqroApp {
         match hdr_action {
             HeaderAction::None => {}
             HeaderAction::ToggleSidebar => self.toggle_sidebar(),
-            HeaderAction::SetMode(m) => self.mode = m,
+            HeaderAction::SetMode(m) => {
+                if self.mode != m {
+                    self.mode = m;
+                    self.session_dirty = true;
+                }
+            }
             HeaderAction::OpenNewProject => self.open_project_wizard(),
             HeaderAction::OpenExistingFolder => self.open_existing_folder(),
-            HeaderAction::OpenCommandPalette => {
-                self.palette_ui.open = true;
-                self.palette_ui.query.clear();
-                self.palette_ui.request_focus = true;
-            }
+            HeaderAction::OpenCommandPalette => self.open_command_palette(),
             HeaderAction::OpenLauncher => self.open_launcher(),
             HeaderAction::JumpToPane { ws_id, pane_id } => self.jump_to_pane(&ws_id, &pane_id),
-            HeaderAction::ToggleGit => self.is_git_open = !self.is_git_open,
-            HeaderAction::EqualizeSplits => self.ws_mgr.equalize_splits(),
-            HeaderAction::RotateLayout => self.ws_mgr.rotate_layout(),
-            HeaderAction::OpenBroadcast => {
-                self.broadcast_modal.selected_pane_ids =
-                    self.ws_mgr.active().panes.keys().cloned().collect();
-                self.broadcast_modal.open = true;
+            HeaderAction::ToggleGit => self.toggle_git_drawer(),
+            HeaderAction::ShowCollisions => {
+                self.is_git_open = true;
+                self.git_ui.active_tab = 1;
+                let cwd = self.active_cwd();
+                self.git_worker.send(GitRequest::Refresh { cwd: cwd.clone() });
+                self.git_worker.send(GitRequest::RefreshWorktrees { cwd });
             }
+            HeaderAction::EqualizeSplits => {
+                self.ws_mgr.equalize_splits();
+                self.session_dirty = true;
+            }
+            HeaderAction::RotateLayout => {
+                self.ws_mgr.rotate_layout();
+                self.session_dirty = true;
+            }
+            HeaderAction::OpenBroadcast => self.open_broadcast_modal(),
             HeaderAction::ToggleScratchpad => {
                 self.is_scratchpad_open = !self.is_scratchpad_open;
             }
-            HeaderAction::ToggleSkills => self.skill_modal.open = !self.skill_modal.open,
-            HeaderAction::ToggleProfiles => self.profiles_modal.open = !self.profiles_modal.open,
+            HeaderAction::ToggleSkills => self.toggle_skills_modal(),
+            HeaderAction::ToggleProfiles => self.toggle_profiles_modal(),
+            HeaderAction::ToggleAuditLog => self.toggle_audit_modal(),
             HeaderAction::CycleTheme => self.cycle_theme(ctx),
-            HeaderAction::OpenShortcuts => self.shortcuts_open = !self.shortcuts_open,
+            HeaderAction::OpenShortcuts => self.toggle_shortcuts_modal(),
             HeaderAction::WindowMinimize => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
@@ -1192,7 +2944,11 @@ impl AqroApp {
             SidebarAction::SelectProject(pr) => self.select_project(pr),
             SidebarAction::OpenNewProject => self.open_project_wizard(),
             SidebarAction::OpenFolder => self.open_existing_folder(),
-            SidebarAction::RevealInExplorer(path) => ProjectManager::reveal_in_explorer(&path),
+            SidebarAction::RevealInExplorer(path) => {
+                if let Err(e) = ProjectManager::reveal_in_explorer(&path) {
+                    self.show_toast(e, true);
+                }
+            }
             SidebarAction::DeleteProject(id) => {
                 self.project_mgr.remove(&id);
             }
@@ -1200,7 +2956,11 @@ impl AqroApp {
 
         // Right Scratchpad & Prompt Vault Drawer
         if self.is_scratchpad_open {
-            let has_active = self.ws_mgr.active_pane().is_some();
+            let has_active = self
+                .ws_mgr
+                .active_pane()
+                .and_then(|p| self.pty_mgr.get(&p.session_id))
+                .is_some_and(|s| s.is_exited().is_none());
             let mut sc_act = ScratchpadAction::None;
             egui::SidePanel::right("aqro_scratchpad_drawer")
                 .resizable(true)
@@ -1218,14 +2978,42 @@ impl AqroApp {
             match sc_act {
                 ScratchpadAction::None => {}
                 ScratchpadAction::Close => self.is_scratchpad_open = false,
-                ScratchpadAction::SendToActiveTerminal(txt) => {
-                    if let Some(pane) = self.ws_mgr.active_pane() {
+                ScratchpadAction::SendToActiveTerminal { text, submit_enter } => {
+                    if let Some(pane) = self.ws_mgr.active_pane().cloned() {
                         if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
-                            sess.paste_text(&txt);
-                            self.show_toast("Pasted prompt into active terminal", false);
+                            if self.dispatch_text_to_session(
+                                &sess,
+                                Some(&pane),
+                                &text,
+                                submit_enter,
+                                true,
+                                AuditEventKind::PromptDispatch,
+                            ) {
+                                let verb = if submit_enter {
+                                    "Submitted prompt to active terminal"
+                                } else {
+                                    "Pasted prompt into active terminal"
+                                };
+                                self.show_toast(verb, false);
+                            }
                         }
                     }
                 }
+                ScratchpadAction::OpenTemplatePreview {
+                    title,
+                    template,
+                    submit_enter,
+                } => {
+                    self.close_non_quit_modals();
+                    self.template_preview = Some(TemplatePreviewState {
+                        open: true,
+                        title,
+                        template,
+                        submit_enter,
+                        inputs: HashMap::new(),
+                    });
+                }
+                ScratchpadAction::Toast(msg, is_err) => self.show_toast(msg, is_err),
             }
         }
 
@@ -1250,11 +3038,60 @@ impl AqroApp {
             match git_act {
                 GitDrawerAction::None => {}
                 GitDrawerAction::Close => self.is_git_open = false,
-                GitDrawerAction::Request(r) => self.git_worker.send(r),
+                GitDrawerAction::Request(r) => self.dispatch_git_request(r),
+                GitDrawerAction::FocusWorktree(wt_path) => {
+                    let target_norm = normalize_key(&wt_path);
+                    let active_ws_id = self.ws_mgr.active_workspace_id.clone();
+                    let existing = self
+                        .ws_mgr
+                        .active()
+                        .panes
+                        .values()
+                        .find(|p| normalize_key(&p.cwd) == target_norm)
+                        .map(|p| (active_ws_id, p.id.clone()))
+                        .or_else(|| {
+                            self.ws_mgr.workspaces.iter().find_map(|ws| {
+                                ws.panes
+                                    .values()
+                                    .find(|p| normalize_key(&p.cwd) == target_norm)
+                                    .map(|p| (ws.id.clone(), p.id.clone()))
+                            })
+                        });
+                    if let Some((ws_id, pane_id)) = existing {
+                        self.jump_to_pane(&ws_id, &pane_id);
+                        self.mode = WorkspaceMode::Code;
+                        self.show_toast(format!("Focused worktree pane ({wt_path})"), false);
+                    } else if !Path::new(&wt_path).is_dir() {
+                        self.show_toast(
+                            format!("Worktree path not found on disk: {wt_path}"),
+                            true,
+                        );
+                    } else {
+                        let wt_branch = self
+                            .git_ui
+                            .worktrees
+                            .iter()
+                            .find(|w| normalize_key(&w.path) == target_norm)
+                            .map(|w| w.branch.clone())
+                            .filter(|b| !b.is_empty() && b != "(detached)");
+                        self.mode = WorkspaceMode::Code;
+                        self.spawn_pane_in_workspace(
+                            None,
+                            AgentType::Custom,
+                            None,
+                            &wt_path,
+                            wt_branch,
+                            Vec::new(),
+                            SplitDirection::Horizontal,
+                        );
+                    }
+                }
+                GitDrawerAction::Toast(msg, is_err) => self.show_toast(msg, is_err),
             }
         }
 
         // Workspace Tab Strip
+        let ws_bar_terminal_visible = self.is_terminal_visible();
         let mut ws_action = WorkspaceBarAction::None;
         egui::TopBottomPanel::top("aqro_workspace_bar")
             .frame(egui::Frame::NONE)
@@ -1263,6 +3100,7 @@ impl AqroApp {
                     ui,
                     &self.ws_mgr.workspaces,
                     &self.ws_mgr.active_workspace_id,
+                    ws_bar_terminal_visible,
                     &self.pty_mgr,
                     &mut self.renaming_ws,
                 );
@@ -1270,19 +3108,22 @@ impl AqroApp {
 
         match ws_action {
             WorkspaceBarAction::None => {}
-            WorkspaceBarAction::Switch(id) => self.ws_mgr.switch_workspace(&id),
+            WorkspaceBarAction::Switch(id) => {
+                if self.ws_mgr.active_workspace_id != id {
+                    self.drag_state = DragSnapState::default();
+                    self.renaming_ws = None;
+                    self.session_dirty = true;
+                }
+                self.ws_mgr.switch_workspace(&id);
+            }
             WorkspaceBarAction::New => {
                 self.ws_mgr.create_workspace(None);
+                self.drag_state = DragSnapState::default();
+                self.renaming_ws = None;
+                self.session_dirty = true;
             }
             WorkspaceBarAction::Delete(id) => {
-                if let Some(ws) = self.ws_mgr.workspaces.iter().find(|w| w.id == id) {
-                    for pid in ws.panes.keys() {
-                        self.pane_ui.remove(pid);
-                    }
-                }
-                for sid in self.ws_mgr.delete_workspace(&id) {
-                    self.pty_mgr.kill(&sid);
-                }
+                self.delete_workspace_with_cleanup(ctx, &id);
             }
             WorkspaceBarAction::StartRename(id, cur) => {
                 self.renaming_ws = Some((id, cur));
@@ -1290,11 +3131,38 @@ impl AqroApp {
             WorkspaceBarAction::CommitRename(id, name) => {
                 self.ws_mgr.rename_workspace(&id, &name);
                 self.renaming_ws = None;
+                self.session_dirty = true;
             }
             WorkspaceBarAction::CancelRename => {
                 self.renaming_ws = None;
             }
+            WorkspaceBarAction::WakeAllDormant => {
+                let dormant_ids: Vec<String> = self
+                    .ws_mgr
+                    .workspaces
+                    .iter()
+                    .flat_map(|ws| {
+                        ws.panes
+                            .values()
+                            .filter(|pn| matches!(pn.lifecycle, PaneLifecycle::Dormant { .. }))
+                            .map(|pn| pn.id.clone())
+                    })
+                    .collect();
+                let mut woke = 0usize;
+                for pid in dormant_ids {
+                    if self.wake_pane(ctx, &pid, WakeStrategy::Resume, false) {
+                        woke += 1;
+                    }
+                }
+                if woke > 0 {
+                    self.show_toast(format!("Woke {woke} dormant session(s)"), false);
+                }
+            }
         }
+
+        // Synchronize keyboard focus to the active terminal canvas when switching panes/workspaces
+        // programmatically in Code mode (must run before render_tiling_grid to avoid 1-frame deadlock).
+        self.sync_terminal_focus(ctx, false);
 
         let agent_list = self.agent_detector.list();
 
@@ -1302,8 +3170,12 @@ impl AqroApp {
         let ws_snapshot = self.ws_mgr.active().clone();
         match self.mode {
             WorkspaceMode::Code => {
-                let capture_terminal_keys =
-                    !self.any_modal_open() && !self.non_terminal_widget_focused(ctx);
+                let non_term_focus = ctx
+                    .memory(|m| m.focused())
+                    .is_some_and(|fid| !self.is_any_terminal_canvas_id(fid));
+                let capture_terminal_keys = !self.any_modal_open()
+                    && !non_term_focus
+                    && !(self.landmark_cycled_this_frame && self.landmark_focus_idx != 2);
                 let mut grid_act = GridAction::None;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
@@ -1319,22 +3191,33 @@ impl AqroApp {
                         );
                     });
 
+                self.ws_mgr.last_pane_rects = self.drag_state.last_pane_rects.clone();
+
                 match grid_act {
                     GridAction::None => {}
-                    GridAction::FocusPane(pid) => self.ws_mgr.focus_pane(&pid),
-                    GridAction::ClosePane(pid) => {
-                        self.pane_ui.remove(&pid);
-                        if let Some(sid) = self.ws_mgr.remove_pane(&pid) {
-                            self.pty_mgr.kill(&sid);
-                        }
+                    GridAction::FocusPane(pid) => {
+                        self.ws_mgr.focus_pane(&pid);
+                        self.landmark_focus_idx = 2;
+                        self.session_dirty = true;
                     }
+                    GridAction::ClosePane(pid) => self.remove_pane_with_cleanup(ctx, &pid),
                     GridAction::SplitPane(pid, dir) => self.split_pane(Some(&pid), dir),
-                    GridAction::ResizeSplit(sid, ratio) => self.ws_mgr.resize_split(&sid, ratio),
-                    GridAction::ToggleMaximize(pid) => self.ws_mgr.toggle_maximize(&pid),
-                    GridAction::ToggleFloat(pid) => self.ws_mgr.toggle_floating(&pid),
+                    GridAction::ResizeSplit(sid, ratio) => {
+                        self.ws_mgr.resize_split(&sid, ratio);
+                        self.session_dirty = true;
+                    }
+                    GridAction::ToggleMaximize(pid) => {
+                        self.ws_mgr.toggle_maximize(&pid);
+                        self.session_dirty = true;
+                    }
+                    GridAction::ToggleFloat(pid) => {
+                        self.ws_mgr.toggle_floating(&pid);
+                        self.session_dirty = true;
+                    }
                     GridAction::UpdateFloatRect(pid, r) => {
                         if let Some(pn) = self.ws_mgr.active_mut().panes.get_mut(&pid) {
                             pn.floating_rect = r;
+                            self.session_dirty = true;
                         }
                     }
                     GridAction::MovePane {
@@ -1344,17 +3227,37 @@ impl AqroApp {
                     } => {
                         self.ws_mgr
                             .move_pane(&source_id, target_id.as_deref(), pos);
+                        self.session_dirty = true;
                     }
-                    GridAction::RestartPane(pid) => self.restart_pane(&pid),
+                    GridAction::RestartPane(pid) => self.restart_pane(ctx, &pid),
                     GridAction::ZoomPane(pid, delta) => {
                         if let Some(pn) = self.ws_mgr.active_mut().panes.get_mut(&pid) {
                             pn.font_size = (pn.font_size + delta).clamp(9.0, 24.0);
+                            self.session_dirty = true;
                         }
                     }
                     GridAction::QuickReply { session_id, bytes } => {
-                        if let Some(sess) = self.pty_mgr.get(&session_id) {
-                            sess.write_bytes(&bytes);
+                        self.handle_quick_reply_bytes(&session_id, &bytes, false);
+                    }
+                    GridAction::WakePane { pane_id, strategy } => {
+                        self.wake_pane(ctx, &pane_id, strategy, true);
+                    }
+                    GridAction::OpenHandoff(pid) => self.open_handoff_for_pane(&pid),
+                    GridAction::OpenUrl(uri) => {
+                        if let Err(e) = open_safe_external_url(&uri) {
+                            self.show_toast(e, true);
                         }
+                    }
+                    GridAction::OpenFileLink {
+                        path,
+                        line,
+                        col,
+                        external,
+                    } => {
+                        self.open_file_link_target(&path, line, col, external);
+                    }
+                    GridAction::RequestRegionCycle { reverse } => {
+                        self.cycle_landmark_region(ctx, reverse);
                     }
                     GridAction::QuickLaunch(ag) => {
                         self.spawn_pane_in_workspace(
@@ -1392,9 +3295,83 @@ impl AqroApp {
                     BoardAction::JumpToPane { ws_id, pane_id } => {
                         self.jump_to_pane(&ws_id, &pane_id);
                     }
+                    BoardAction::MoveTask {
+                        task_id,
+                        new_status,
+                        new_order,
+                    } => {
+                        let task_meta = self
+                            .task_mgr
+                            .tasks
+                            .iter()
+                            .find(|t| t.id == task_id)
+                            .map(|t| {
+                                (
+                                    t.status,
+                                    t.worktree_path.clone(),
+                                    t.worktree_branch.clone(),
+                                    t.base_branch.clone(),
+                                    t.linked_pane_id.clone(),
+                                )
+                            });
+                        self.task_mgr
+                            .reorder_and_move(&task_id, new_status, new_order);
+                        if new_status == KanbanStatus::Done {
+                            if let Some((prev_status, Some(wt_path), wt_branch, base_branch, linked_pid)) =
+                                task_meta
+                            {
+                                if prev_status != KanbanStatus::Done {
+                                    let resolved_branch = wt_branch
+                                        .or_else(|| {
+                                            linked_pid
+                                                .as_deref()
+                                                .and_then(|pid| self.find_pane_across_workspaces(pid))
+                                                .and_then(|pn| pn.worktree_branch)
+                                        })
+                                        .or_else(|| {
+                                            let norm = normalize_key(&wt_path);
+                                            self.git_ui
+                                                .worktrees
+                                                .iter()
+                                                .find(|w| normalize_key(&w.path) == norm)
+                                                .map(|w| w.branch.clone())
+                                        })
+                                        .unwrap_or_default();
+                                    let resolved_base = base_branch
+                                        .unwrap_or_else(|| self.git_ui.worktree_base_branch.clone());
+                                    self.pending_shipped_safety_task_id = Some(task_id.clone());
+                                    self.git_worker.send(GitRequest::InspectWorktreeSafety {
+                                        id: task_id,
+                                        wt_path,
+                                        branch: resolved_branch,
+                                        base_branch: resolved_base,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    BoardAction::OpenInThread { ws_id, pane_id } => {
+                        self.jump_to_pane(&ws_id, &pane_id);
+                        self.mode = WorkspaceMode::Thread;
+                        self.session_dirty = true;
+                    }
+                    BoardAction::QuickReply { session_id, bytes } => {
+                        self.handle_quick_reply_bytes(&session_id, &bytes, false);
+                    }
                 }
             }
             WorkspaceMode::Thread => {
+                if !self.any_modal_open() {
+                    if let Some(pn) = ws_snapshot
+                        .active_pane_id
+                        .as_deref()
+                        .and_then(|pid| ws_snapshot.panes.get(pid))
+                    {
+                        if let Some(sess) = self.pty_mgr.get(&pn.session_id) {
+                            sess.set_visible(true);
+                        }
+                    }
+                }
                 let mut t_act = ThreadAction::None;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
@@ -1408,12 +3385,16 @@ impl AqroApp {
                     });
                 match t_act {
                     ThreadAction::None => {}
-                    ThreadAction::SwitchToCodeMode => self.mode = WorkspaceMode::Code,
-                    ThreadAction::FocusPane(pid) => self.ws_mgr.focus_pane(&pid),
+                    ThreadAction::SwitchToCodeMode => {
+                        self.mode = WorkspaceMode::Code;
+                        self.session_dirty = true;
+                    }
+                    ThreadAction::FocusPane(pid) => {
+                        self.ws_mgr.focus_pane(&pid);
+                        self.session_dirty = true;
+                    }
                     ThreadAction::SendRawBytes { session_id, bytes } => {
-                        if let Some(sess) = self.pty_mgr.get(&session_id) {
-                            sess.write_bytes(&bytes);
-                        }
+                        self.handle_quick_reply_bytes(&session_id, &bytes, false);
                     }
                     ThreadAction::PastePrompt {
                         session_id,
@@ -1421,7 +3402,15 @@ impl AqroApp {
                         submit_enter,
                     } => {
                         if let Some(sess) = self.pty_mgr.get(&session_id) {
-                            sess.paste_and_submit(&text, submit_enter);
+                            let pane_opt = self.find_pane_by_session(&session_id);
+                            self.dispatch_text_to_session(
+                                &sess,
+                                pane_opt.as_ref(),
+                                &text,
+                                submit_enter,
+                                true,
+                                AuditEventKind::PromptDispatch,
+                            );
                         }
                     }
                     ThreadAction::SaveSnapshotToScratchpad(snap) => {
@@ -1429,24 +3418,248 @@ impl AqroApp {
                             self.scratchpad_ui.scratchpad_text.push_str("\n\n---\n\n");
                         }
                         self.scratchpad_ui.scratchpad_text.push_str(&snap);
-                        self.vault_mgr
-                            .save_scratchpad(&self.scratchpad_ui.scratchpad_text);
+                        self.scratchpad_ui.tab_vault = false;
+                        self.scratchpad_ui.dirty = false;
+                        self.scratchpad_ui.last_edit_at = None;
                         self.is_scratchpad_open = true;
-                        self.show_toast("Saved thread snapshot to Scratchpad", false);
+                        if let Err(e) = self
+                            .vault_mgr
+                            .try_save_scratchpad(&self.scratchpad_ui.scratchpad_text)
+                        {
+                            self.show_toast(
+                                format!("Failed saving thread snapshot to Scratchpad: {e}"),
+                                true,
+                            );
+                        } else {
+                            self.show_toast("Saved thread snapshot to Scratchpad", false);
+                        }
                     }
+                    ThreadAction::OpenHandoff(pid) => self.open_handoff_for_pane(&pid),
                     ThreadAction::OpenLauncher => self.open_launcher(),
+                    ThreadAction::Toast(msg, is_err) => self.show_toast(msg, is_err),
                 }
             }
         }
 
-        // Translucent backdrop scrim when any modal window is active
+        // Translucent backdrop scrim & reverse z-order topmost Escape handling across all modals:
+        // QuitConfirm > Palette > AuditLog > Handoff > TemplatePreview > Shortcuts > Broadcast > Profiles > SkillLibrary > Wizard > Launcher > DiffModal
         if self.any_window_modal_open() {
             paint_modal_scrim(ctx);
+            if !ctx.memory(|m| m.any_popup_open())
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                if self.quit_confirm_open {
+                    self.quit_confirm_open = false;
+                } else if self.palette_ui.open {
+                    self.palette_ui.open = false;
+                } else if self.audit_modal.open {
+                    self.audit_modal.open = false;
+                } else if self.handoff_modal.open {
+                    self.handoff_modal.open = false;
+                } else if self.template_preview.as_ref().is_some_and(|t| t.open) {
+                    self.template_preview = None;
+                } else if self.shortcuts_open {
+                    self.shortcuts_open = false;
+                } else if self.broadcast_modal.open {
+                    self.broadcast_modal.open = false;
+                } else if self.profiles_modal.open {
+                    self.profiles_modal.open = false;
+                    self.profiles_modal.confirm_delete_id = None;
+                } else if self.skill_modal.open {
+                    self.skill_modal.open = false;
+                    self.skill_modal.confirm_delete_skill = None;
+                } else if self.wizard_open {
+                    self.wizard_open = false;
+                } else if self.launcher.open {
+                    self.launcher.open = false;
+                } else if self.git_ui.diff_modal.is_some() {
+                    if self.git_ui.diff_confirm_discard {
+                        self.git_ui.diff_confirm_discard = false;
+                    } else {
+                        self.git_ui.diff_modal = None;
+                    }
+                } else if self.shipped_cleanup_confirm.is_some() {
+                    self.shipped_cleanup_confirm = None;
+                    self.pending_shipped_safety_task_id = None;
+                }
+            }
         }
 
-        // Modals Layer
-        if let Some(req) = render_diff_modal(ctx, &cur_cwd, &mut self.git_ui) {
-            self.git_worker.send(req);
+        // Modals Layer (rendered bottom-to-top to match reverse Escape priority)
+        if let Some(cleanup) = self.shipped_cleanup_confirm.clone() {
+            let mut keep_open = true;
+            let mut remove_now = false;
+            egui::Window::new("Shipped Worktree Safety Check")
+                .id(egui::Id::new("aqro_shipped_wt_cleanup_modal"))
+                .open(&mut keep_open)
+                .order(Order::Foreground)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(430.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let is_safe = cleanup.dirty_count == 0 && cleanup.unmerged_commits == 0;
+                    if is_safe {
+                        ui.label(
+                            RichText::new("Linked worktree is clean and merged.")
+                                .color(p.status_working)
+                                .strong(),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "⚠ Warning: {} uncommitted change(s), {} unmerged commit(s)!",
+                                cleanup.dirty_count, cleanup.unmerged_commits
+                            ))
+                            .color(p.status_error)
+                            .strong(),
+                        );
+                    }
+                    ui.label(
+                        RichText::new(format!("Branch: {}", cleanup.branch))
+                            .color(p.fg_secondary)
+                            .monospace()
+                            .small(),
+                    );
+                    ui.label(
+                        RichText::new(&cleanup.wt_path)
+                            .color(p.fg_muted)
+                            .small(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Keep Worktree").clicked() {
+                            self.shipped_cleanup_confirm = None;
+                        }
+                        let btn_lbl = if is_safe {
+                            "Remove Worktree"
+                        } else {
+                            "Remove Worktree Anyway"
+                        };
+                        let rm_btn = egui::Button::new(
+                            RichText::new(btn_lbl).color(p.status_error).strong(),
+                        );
+                        if ui.add(rm_btn).clicked() {
+                            remove_now = true;
+                        }
+                    });
+                });
+            if remove_now {
+                self.dispatch_git_request(GitRequest::RemoveWorktree {
+                    cwd: cleanup.repo_cwd,
+                    worktree_path: cleanup.wt_path,
+                    delete_branch: None,
+                });
+                if let Some(t) = self
+                    .task_mgr
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == cleanup.task_id)
+                {
+                    t.worktree_path = None;
+                    t.worktree_branch = None;
+                    self.task_mgr.save_tasks();
+                }
+                self.shipped_cleanup_confirm = None;
+            } else if !keep_open {
+                self.shipped_cleanup_confirm = None;
+            }
+        }
+
+        match render_diff_modal(ctx, &cur_cwd, &mut self.git_ui) {
+            DiffStudioAction::None => {}
+            DiffStudioAction::Close => {
+                self.git_ui.diff_modal = None;
+                self.git_ui.diff_confirm_discard = false;
+            }
+            DiffStudioAction::Request(r) => self.dispatch_git_request(r),
+            DiffStudioAction::ConfirmDiscardFile { cwd, path } => {
+                self.git_worker.send(GitRequest::DiscardFile { cwd, path });
+            }
+            DiffStudioAction::SendReview { cwd, payload } => {
+                let norm = normalize_key(&cwd);
+                let target = self
+                    .ws_mgr
+                    .active_pane()
+                    .and_then(|pn| {
+                        let sess = self.pty_mgr.get(&pn.session_id)?;
+                        if normalize_key(&pn.cwd) == norm
+                            && pn.agent != AgentType::Custom
+                            && !sess.is_fallback_shell
+                            && sess.is_exited().is_none()
+                        {
+                            Some((pn.clone(), sess))
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        self.ws_mgr.active().panes.values().find_map(|pn| {
+                            let sess = self.pty_mgr.get(&pn.session_id)?;
+                            if normalize_key(&pn.cwd) == norm
+                                && pn.agent != AgentType::Custom
+                                && !sess.is_fallback_shell
+                                && sess.is_exited().is_none()
+                            {
+                                Some((pn.clone(), sess))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .or_else(|| {
+                        self.ws_mgr.workspaces.iter().find_map(|ws| {
+                            ws.panes.values().find_map(|pn| {
+                                let sess = self.pty_mgr.get(&pn.session_id)?;
+                                if normalize_key(&pn.cwd) == norm
+                                    && pn.agent != AgentType::Custom
+                                    && !sess.is_fallback_shell
+                                    && sess.is_exited().is_none()
+                                {
+                                    Some((pn.clone(), sess))
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        self.ws_mgr.active_pane().and_then(|pn| {
+                            let sess = self.pty_mgr.get(&pn.session_id)?;
+                            if pn.agent != AgentType::Custom
+                                && !sess.is_fallback_shell
+                                && sess.is_exited().is_none()
+                            {
+                                Some((pn.clone(), sess))
+                            } else {
+                                None
+                            }
+                        })
+                    });
+
+                if let Some((pane, sess)) = target {
+                    if self.dispatch_text_to_session(
+                        &sess,
+                        Some(&pane),
+                        &payload,
+                        true,
+                        false,
+                        AuditEventKind::PromptDispatch,
+                    ) {
+                        self.git_ui.diff_modal = None;
+                        self.git_ui.diff_confirm_discard = false;
+                        self.show_toast(
+                            format!("Sent inline code review to {}", pane.agent.display_name()),
+                            false,
+                        );
+                    }
+                } else {
+                    self.append_brief_to_scratchpad(&payload, false);
+                    self.is_scratchpad_open = true;
+                    self.git_ui.diff_modal = None;
+                    self.git_ui.diff_confirm_discard = false;
+                }
+            }
         }
 
         let all_profiles = self.profile_mgr.list(None);
@@ -1458,6 +3671,7 @@ impl AqroApp {
             } else {
                 req.cwd
             };
+            let profile_sel = ProfileSelection::Explicit(req.profile_id);
             if req.isolate_worktree {
                 let slug = if req.worktree_slug.is_empty() {
                     req.agent.as_str().to_string()
@@ -1465,37 +3679,60 @@ impl AqroApp {
                     req.worktree_slug
                 };
                 let (tx, rx) = mpsc::channel();
-                self.worktree_rx = Some(rx);
+                self.worktree_jobs.push(PendingWorktreeJob {
+                    task_id: None,
+                    rx,
+                });
                 let ws_id = self.ws_mgr.active_workspace_id.clone();
                 let ctx_c = ctx.clone();
+                let base_br_c = req.base_branch.clone();
+                self.audit_logger.log(
+                    AuditEventKind::WorktreeOp,
+                    req.agent.display_name(),
+                    &base_cwd,
+                    RiskLevel::Low,
+                    req.policy,
+                    format!("Provisioning Launcher worktree '{slug}'"),
+                );
                 self.show_toast("Provisioning isolated Git worktree...", false);
-                std::thread::Builder::new()
+                if let Err(e) = std::thread::Builder::new()
                     .name("aqro-launcher-worktree".into())
                     .spawn(move || {
-                        let outcome = provision_git_worktree(&base_cwd, &slug);
+                        let outcome =
+                            provision_git_worktree_from(&base_cwd, &slug, base_br_c.as_deref());
                         let _ = tx.send(WorktreeJobResult {
                             ws_id,
                             agent: req.agent,
-                            profile_id: req.profile_id,
+                            profile_sel,
                             base_cwd,
                             args: req.args,
                             split_dir: req.split_dir,
+                            policy: req.policy,
+                            base_branch: base_br_c,
                             kanban_task: None,
+                            pending_brief_text: None,
                             outcome,
                         });
                         ctx_c.request_repaint();
                     })
-                    .ok();
+                {
+                    self.worktree_jobs.pop();
+                    self.show_toast(format!("Failed spawning worktree thread: {e}"), true);
+                }
             } else {
                 self.mode = WorkspaceMode::Code;
-                self.spawn_pane_in_workspace(
+                self.spawn_pane_with_selection(
+                    None,
                     None,
                     req.agent,
-                    req.profile_id,
+                    profile_sel,
                     &base_cwd,
                     None,
                     req.args,
                     req.split_dir,
+                    req.policy,
+                    req.base_branch,
+                    false,
                 );
             }
         }
@@ -1516,14 +3753,19 @@ impl AqroApp {
             render_profiles_modal(ctx, &mut self.profiles_modal, &mut self.profile_mgr)
         {
             self.mode = WorkspaceMode::Code;
-            self.spawn_pane_in_workspace(
+            let def_policy = self.task_mgr.settings.default_policy;
+            self.spawn_pane_with_selection(
+                None,
                 None,
                 prof.agent,
-                Some(prof.id),
+                ProfileSelection::Explicit(Some(prof.id)),
                 &cur_cwd,
                 None,
                 Vec::new(),
                 SplitDirection::Horizontal,
+                def_policy,
+                None,
+                false,
             );
         }
 
@@ -1531,62 +3773,395 @@ impl AqroApp {
         if let Some((target_ids, command, submit_enter)) =
             render_broadcast_modal(ctx, &mut self.broadcast_modal, &active_panes_snapshot)
         {
-            for pid in target_ids {
-                if let Some(pn) = active_panes_snapshot.get(&pid) {
-                    if let Some(sess) = self.pty_mgr.get(&pn.session_id) {
-                        sess.paste_and_submit(&command, submit_enter);
+            let policy = self.task_mgr.settings.default_policy;
+            let verdict = evaluate_command_risk(&command, policy);
+            if verdict.level == RiskLevel::Critical {
+                self.audit_logger.log(
+                    AuditEventKind::PolicyBlock,
+                    "Broadcast",
+                    &cur_cwd,
+                    verdict.level,
+                    policy,
+                    format!("Blocked critical broadcast: {}", Self::summarize_text_for_audit(&command)),
+                );
+                self.show_toast(
+                    format!("Broadcast blocked ({:?}): {}", verdict.level, verdict.reason),
+                    true,
+                );
+            } else {
+                let mut sent = 0usize;
+                let mut skipped_exited = 0usize;
+                for pid in target_ids {
+                    if let Some(pn) = active_panes_snapshot.get(&pid) {
+                        if let Some(sess) = self.pty_mgr.get(&pn.session_id) {
+                            if sess.is_exited().is_some() {
+                                skipped_exited += 1;
+                            } else {
+                                sess.paste_and_submit(&command, submit_enter);
+                                sent += 1;
+                            }
+                        } else {
+                            skipped_exited += 1;
+                        }
+                    }
+                }
+                self.audit_logger.log(
+                    AuditEventKind::Broadcast,
+                    format!("{sent} pane(s)"),
+                    &cur_cwd,
+                    verdict.level,
+                    policy,
+                    Self::summarize_text_for_audit(&command),
+                );
+                if sent == 0 {
+                    self.show_toast(
+                        "No live agent panes received broadcast (selected panes exited)",
+                        true,
+                    );
+                } else if skipped_exited > 0 {
+                    self.show_toast(
+                        format!(
+                            "Broadcast sent to {sent} pane(s) ({skipped_exited} exited skipped)"
+                        ),
+                        false,
+                    );
+                } else {
+                    self.show_toast(format!("Broadcast sent to {sent} pane(s)"), false);
+                }
+            }
+        }
+
+        render_shortcuts_modal(ctx, &mut self.shortcuts_open);
+
+        if let Some(mut tpl_state) = self.template_preview.take() {
+            if tpl_state.open {
+                let active_pane = self.ws_mgr.active_pane().cloned();
+                let mut status_lines = Vec::new();
+                for f in &self.git_status.staged {
+                    status_lines.push(format!("M(staged) {}", f.path));
+                }
+                for f in &self.git_status.unstaged {
+                    status_lines.push(format!("M {}", f.path));
+                }
+                for f in &self.git_status.untracked {
+                    status_lines.push(format!("? {}", f.path));
+                }
+                let clipboard = if tpl_state.template.to_ascii_lowercase().contains("{{clipboard}}")
+                {
+                    arboard::Clipboard::new()
+                        .and_then(|mut c| c.get_text())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let base_ctx = PromptContext {
+                    cwd: cur_cwd.clone(),
+                    branch: self.git_status.branch.clone(),
+                    worktree: active_pane
+                        .as_ref()
+                        .and_then(|pn| pn.worktree_branch.clone())
+                        .unwrap_or_default(),
+                    git_status: status_lines.join("\n"),
+                    diff: self
+                        .git_ui
+                        .diff_modal
+                        .as_ref()
+                        .map(|d| d.diff.clone())
+                        .unwrap_or_default(),
+                    active_file_content: String::new(),
+                    selection: String::new(),
+                    clipboard,
+                    agent: active_pane
+                        .as_ref()
+                        .map(|pn| pn.agent.display_name().to_string())
+                        .unwrap_or_default(),
+                    profile: active_pane
+                        .as_ref()
+                        .and_then(|pn| pn.profile_alias.clone())
+                        .unwrap_or_default(),
+                    inputs: HashMap::new(),
+                };
+                if let Some((rendered, submit_enter)) =
+                    render_template_preview_modal(ctx, &mut tpl_state, &base_ctx)
+                {
+                    if let Some(pane) = active_pane {
+                        if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
+                            if self.dispatch_text_to_session(
+                                &sess,
+                                Some(&pane),
+                                &rendered,
+                                submit_enter,
+                                true,
+                                AuditEventKind::PromptDispatch,
+                            ) {
+                                self.show_toast("Dispatched interpolated template prompt", false);
+                            }
+                        }
+                    } else {
+                        self.show_toast("No active terminal pane to receive template", true);
+                    }
+                }
+            }
+            if tpl_state.open {
+                self.template_preview = Some(tpl_state);
+            }
+        }
+
+        match render_handoff_modal(ctx, &mut self.handoff_modal, &active_panes_snapshot) {
+            HandoffAction::None => {}
+            HandoffAction::SendToPane {
+                target_pane_id,
+                payload,
+                submit_enter,
+            } => {
+                if let Some(pane) = self.find_pane_across_workspaces(&target_pane_id) {
+                    if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
+                        if self.dispatch_text_to_session(
+                            &sess,
+                            Some(&pane),
+                            &payload,
+                            submit_enter,
+                            false,
+                            AuditEventKind::PromptDispatch,
+                        ) {
+                            self.show_toast(
+                                format!("Sent handoff to {}", pane.agent.display_name()),
+                                false,
+                            );
+                        }
+                    } else {
+                        self.show_toast("Target pane has no live session — wake it first", true);
+                    }
+                }
+            }
+            HandoffAction::SpawnAndSend {
+                agent,
+                cwd,
+                isolate_worktree,
+                payload,
+            } => {
+                let policy = self.task_mgr.settings.default_policy;
+                let base_cwd = if cwd.trim().is_empty() {
+                    cur_cwd.clone()
+                } else {
+                    cwd
+                };
+                if isolate_worktree {
+                    let slug = format!("handoff-{}", agent.as_str());
+                    let (tx, rx) = mpsc::channel();
+                    self.worktree_jobs.push(PendingWorktreeJob {
+                        task_id: None,
+                        rx,
+                    });
+                    let ws_id = self.ws_mgr.active_workspace_id.clone();
+                    let ctx_c = ctx.clone();
+                    self.audit_logger.log(
+                        AuditEventKind::WorktreeOp,
+                        agent.display_name(),
+                        &base_cwd,
+                        RiskLevel::Low,
+                        policy,
+                        format!("Provisioning handoff worktree '{slug}'"),
+                    );
+                    self.show_toast("Provisioning handoff worktree...", false);
+                    if let Err(e) = std::thread::Builder::new()
+                        .name("aqro-handoff-worktree".into())
+                        .spawn(move || {
+                            let outcome = provision_git_worktree_from(&base_cwd, &slug, None);
+                            let _ = tx.send(WorktreeJobResult {
+                                ws_id,
+                                agent,
+                                profile_sel: ProfileSelection::AutoDefault,
+                                base_cwd,
+                                args: Vec::new(),
+                                split_dir: SplitDirection::Horizontal,
+                                policy,
+                                base_branch: None,
+                                kanban_task: None,
+                                pending_brief_text: Some(payload),
+                                outcome,
+                            });
+                            ctx_c.request_repaint();
+                        })
+                    {
+                        self.worktree_jobs.pop();
+                        self.show_toast(format!("Failed spawning worktree thread: {e}"), true);
+                    }
+                } else {
+                    self.mode = WorkspaceMode::Code;
+                    if let Some((pane_id, session_id, is_fb)) = self.spawn_pane_with_selection(
+                        None,
+                        None,
+                        agent,
+                        ProfileSelection::AutoDefault,
+                        &base_cwd,
+                        None,
+                        Vec::new(),
+                        SplitDirection::Horizontal,
+                        policy,
+                        None,
+                        false,
+                    ) {
+                        if agent == AgentType::Custom || is_fb {
+                            self.append_brief_to_scratchpad(&payload, is_fb);
+                        } else {
+                            let now = Instant::now();
+                            self.pending_briefs.push(PendingBrief {
+                                session_id,
+                                pane_id,
+                                brief: payload,
+                                min_ready_at: now + Duration::from_millis(1200),
+                                deadline_at: now + Duration::from_secs(7),
+                            });
+                        }
                     }
                 }
             }
         }
 
-        if let Some(cmd) = render_command_palette(ctx, &mut self.palette_ui) {
-            self.execute_palette_cmd(ctx, cmd, fleet_summary.first_urgent);
-        }
+        render_audit_log_modal(ctx, &mut self.audit_modal, &self.audit_logger);
 
-        render_shortcuts_modal(ctx, &mut self.shortcuts_open);
+        let urgent_pane_ids: Vec<String> = fleet_entries
+            .iter()
+            .filter(|e| e.state == AgentActivityState::NeedsYou)
+            .map(|e| e.pane_id.clone())
+            .collect();
+        let spotlight_ctx = SpotlightContext {
+            workspaces: &self.ws_mgr.workspaces,
+            projects: &projects,
+            tasks: &self.task_mgr.tasks,
+            worktrees: &self.git_ui.worktrees,
+            frecency: Some(&self.task_mgr.settings.frecency),
+            urgent_pane_ids,
+        };
+        if let Some(spot_act) = render_omni_spotlight(ctx, &mut self.palette_ui, &spotlight_ctx) {
+            self.task_mgr.record_frecency(&spot_act.frecency_key());
+            match spot_act {
+                SpotlightAction::Command(cmd) => {
+                    self.execute_palette_cmd(ctx, cmd, fleet_summary.first_urgent);
+                }
+                SpotlightAction::JumpPane { ws_id, pane_id } => {
+                    self.jump_to_pane(&ws_id, &pane_id);
+                }
+                SpotlightAction::SwitchWorktree { path, branch } => {
+                    let target_norm = normalize_key(&path);
+                    let existing = self.ws_mgr.workspaces.iter().find_map(|ws| {
+                        ws.panes
+                            .values()
+                            .find(|pn| normalize_key(&pn.cwd) == target_norm)
+                            .map(|pn| (ws.id.clone(), pn.id.clone()))
+                    });
+                    if let Some((ws_id, pane_id)) = existing {
+                        self.jump_to_pane(&ws_id, &pane_id);
+                    } else if Path::new(&path).is_dir() {
+                        self.mode = WorkspaceMode::Code;
+                        let br_opt = if branch.is_empty() || branch == "(detached)" {
+                            None
+                        } else {
+                            Some(branch)
+                        };
+                        self.spawn_pane_in_workspace(
+                            None,
+                            AgentType::Custom,
+                            None,
+                            &path,
+                            br_opt,
+                            Vec::new(),
+                            SplitDirection::Horizontal,
+                        );
+                    } else {
+                        self.show_toast(format!("Worktree path not found on disk: {path}"), true);
+                    }
+                }
+                SpotlightAction::OpenTask { task_id } => {
+                    self.board_ui.selected_task_id = Some(task_id);
+                    self.mode = WorkspaceMode::Board;
+                    self.session_dirty = true;
+                }
+                SpotlightAction::SelectProject(proj) => {
+                    self.select_project(proj);
+                }
+            }
+        }
 
         if render_quit_confirm_modal(ctx, &mut self.quit_confirm_open, busy_agents) {
             self.allow_immediate_quit = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        // Toast Banner
+        // Sync focus again if a modal action spawned/closed panes or switched modes/workspaces.
+        self.sync_terminal_focus(ctx, false);
+
+        // Debounced session state persistence (2s idle after layout/workspace mutations)
+        if self.task_mgr.settings.restore_sessions
+            && self.session_dirty
+            && self.last_session_save.elapsed() >= Duration::from_secs(2)
+        {
+            self.persist_session_state(false);
+        }
+
+        // Toast Banner (top-center below 44px header, painted directly on Foreground layer so clicks pass through)
         if let Some((ref msg, is_err, ts)) = self.toast {
             if ts.elapsed() < Duration::from_millis(3200) {
                 let screen = ctx.screen_rect();
-                let toast_pos = Pos2::new(
-                    (screen.right() - 360.0).max(16.0),
-                    (screen.bottom() - 48.0).max(16.0),
+                let max_toast_w = (screen.width() - 48.0).clamp(180.0, 360.0);
+                let pad_x = 14.0;
+                let pad_y = 6.0;
+                let text_col = if is_err {
+                    p.status_error
+                } else {
+                    p.fg_primary
+                };
+                let stroke_col = if is_err {
+                    p.status_error
+                } else {
+                    p.accent_primary
+                };
+                // Keep full message in `self.toast` while rendering a compact <=2-line banner
+                let compact = msg
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                let display_msg = if compact.chars().count() > 140 {
+                    let prefix: String = compact.chars().take(139).collect();
+                    format!("{prefix}…")
+                } else if compact.is_empty() {
+                    msg.clone()
+                } else {
+                    compact
+                };
+                let font_id = egui::FontId::proportional(12.0);
+                let wrap_w = (max_toast_w - pad_x * 2.0).max(80.0);
+                let galley = ctx.fonts(|f| f.layout(display_msg, font_id, text_col, wrap_w));
+                let box_w = (galley.size().x + pad_x * 2.0).min(max_toast_w);
+                let box_h = galley.size().y + pad_y * 2.0;
+                let toast_rect = egui::Rect::from_min_size(
+                    Pos2::new(
+                        (screen.center().x - box_w * 0.5).max(screen.left() + 8.0),
+                        (screen.top() + 45.0)
+                            .min((screen.bottom() - box_h - 8.0).max(screen.top() + 4.0)),
+                    ),
+                    egui::vec2(box_w, box_h),
                 );
-                egui::Area::new(egui::Id::new("aqro_toast_banner"))
-                    .fixed_pos(toast_pos)
-                    .order(egui::Order::Foreground)
-                    .show(ctx, |ui| {
-                        egui::Frame::new()
-                            .fill(p.bg_card)
-                            .stroke(Stroke::new(
-                                1.2,
-                                if is_err {
-                                    p.status_error
-                                } else {
-                                    p.accent_primary
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(14, 7))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(msg)
-                                        .color(if is_err {
-                                            p.status_error
-                                        } else {
-                                            p.fg_primary
-                                        })
-                                        .size(12.0),
-                                );
-                            });
-                    });
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    Order::Foreground,
+                    egui::Id::new("aqro_toast_banner"),
+                ));
+                painter.rect(
+                    toast_rect,
+                    CornerRadius::same(8),
+                    p.bg_card,
+                    Stroke::new(1.2, stroke_col),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(
+                    Pos2::new(toast_rect.left() + pad_x, toast_rect.top() + pad_y),
+                    galley,
+                    text_col,
+                );
             } else {
                 self.toast = None;
             }
@@ -1596,7 +4171,7 @@ impl AqroApp {
         if !is_win_maximized {
             let screen = ctx.screen_rect();
             ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
+                Order::Foreground,
                 egui::Id::new("frameless_outer_stroke"),
             ))
             .rect_stroke(
@@ -1607,8 +4182,24 @@ impl AqroApp {
             );
         }
 
-        if !fleet_entries.is_empty() {
+        let needs_fleet_tick = fleet_entries
+            .iter()
+            .any(|e| e.state == AgentActivityState::Working)
+            || self.ws_mgr.workspaces.iter().any(|ws| {
+                ws.panes.values().any(|p| {
+                    self.pty_mgr.get(&p.session_id).is_some_and(|s| {
+                        s.is_exited().is_none()
+                            && s.started_at.elapsed() < Duration::from_millis(1500)
+                    })
+                })
+            });
+        if needs_fleet_tick {
             ctx.request_repaint_after(Duration::from_millis(500));
+        } else if let Some((_, _, ts)) = self.toast {
+            let rem = Duration::from_millis(3200)
+                .saturating_sub(ts.elapsed())
+                .max(Duration::from_millis(50));
+            ctx.request_repaint_after(rem);
         }
     }
 }
@@ -1619,6 +4210,92 @@ impl eframe::App for AqroApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.scratchpad_ui.dirty {
+            let _ = self
+                .vault_mgr
+                .try_save_scratchpad(&self.scratchpad_ui.scratchpad_text);
+            self.scratchpad_ui.dirty = false;
+        }
+        self.pending_briefs.clear();
+        if self.task_mgr.settings.restore_sessions {
+            self.persist_session_state(true);
+        } else {
+            self.task_mgr.clear_all_runtime_links();
+        }
         self.pty_mgr.kill_all();
+        self.audit_logger.flush();
+    }
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn validate_batch_safe_args(bin: &str, args: &[String]) -> Result<(), String> {
+    let has_batch_meta = |s: &str| {
+        s.chars().any(|c| {
+            matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '(' | ')' | ';' | '\t' | '\n' | '\r' | '\0'
+            )
+        })
+    };
+    if has_batch_meta(bin) {
+        return Err("Rejected unsafe batch metacharacter in editor path".to_string());
+    }
+    for a in args {
+        if has_batch_meta(a) {
+            return Err("Rejected unsafe batch metacharacter in file path argument".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod app_security_tests {
+    use super::*;
+
+    #[test]
+    fn batch_editor_validation_blocks_cmd_injection_metacharacters() {
+        assert!(validate_batch_safe_args(
+            r"C:\Tools\code.cmd",
+            &["--goto".into(), r"C:\repo\src\main.rs:12:1".into()]
+        )
+        .is_ok());
+
+        for bad in [
+            "src/a&calc.rs",
+            "src/a|calc.rs",
+            "src/%OS%.rs",
+            "src/!PATH!.rs",
+            "src/a^b.rs",
+            "src/a(b).rs",
+            "src/a;b.rs",
+            "src/a\"b.rs",
+            "src/a\tb.rs",
+        ] {
+            assert!(
+                validate_batch_safe_args(r"C:\Tools\code.cmd", &[bad.to_string()]).is_err(),
+                "expected rejection for batch arg {bad:?}"
+            );
+        }
+        assert!(
+            validate_batch_safe_args(r"C:\Tools\ed(1).cmd", &["src/main.rs".into()]).is_err()
+        );
+    }
+
+    #[test]
+    fn init_with_home_wires_os_keyring_flag_cleanly() {
+        let dir = std::env::temp_dir().join(format!("aqro_keyring_flag_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Context::default();
+
+        let test_app = AqroApp::new_with_ctx_and_home(ctx.clone(), dir.clone());
+        assert!(!test_app.uses_os_keyring());
+        drop(test_app);
+
+        let prod_app = AqroApp::init_with_home(ctx, dir.clone(), true);
+        assert!(prod_app.uses_os_keyring());
+        drop(prod_app);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

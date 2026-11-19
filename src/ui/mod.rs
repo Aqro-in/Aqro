@@ -1,9 +1,14 @@
 pub mod board_view;
+pub mod diff_viewer;
 pub mod drawers;
 pub mod header;
 pub mod icons;
+pub mod keyboard_encoder;
+pub mod link_detector;
 pub mod modals;
 pub mod sidebar;
+pub mod syntax;
 pub mod terminal_view;
+pub mod thread_parser;
 pub mod thread_view;
 pub mod tiling_grid;

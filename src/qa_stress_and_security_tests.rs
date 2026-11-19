@@ -1,8 +1,9 @@
-use egui::{Color32, Context, Event, PointerButton, Pos2, RawInput, Rect};
+use egui::{Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::app::AqroApp;
+use crate::app::{AqroApp, PendingBrief};
 use crate::managers::git::{is_safe_branch_name, is_valid_git_oid, resolve_safe_repo_file};
 use crate::managers::profiles::ProfileManager;
 use crate::managers::pty::{sanitize_paste_payload, PtyManager};
@@ -10,6 +11,31 @@ use crate::managers::skills::SkillLibrary;
 use crate::managers::validate_public_https_url;
 use crate::theme::{PALETTE_APPLE_GRAPHITE, PALETTE_AQRO_RESERVE, PALETTE_BRIDGE_MIDNIGHT};
 use crate::types::{AgentType, SplitDirection, TemplateType, ThemePreset, WorkspaceMode};
+use crate::ui::drawers::DiffModalState;
+use crate::ui::terminal_view::terminal_canvas_id;
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_qa_{prefix}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn relative_luminance(c: Color32) -> f64 {
     let chan = |v: u8| -> f64 {
@@ -261,8 +287,9 @@ fn live_20_agent_conpty_fleet_stress_and_clean_reap() {
 
 #[test]
 fn headless_ui_ux_20_panes_themes_modals_and_header_click_hit_testing() {
+    let tmp_home = TempDirGuard::new("ui_ux");
     let ctx = Context::default();
-    let mut app = AqroApp::new_with_ctx(ctx.clone());
+    let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), tmp_home.path().to_path_buf());
 
     let run_frame = |app: &mut AqroApp, screen_w: f32, screen_h: f32, events: Vec<Event>| {
         let raw = RawInput {
@@ -307,11 +334,15 @@ fn headless_ui_ux_20_panes_themes_modals_and_header_click_hit_testing() {
     }
     app.ws_mgr.equalize_splits();
 
-    // Render 20 panes across all 3 themes & tiny/compact/desktop resolutions
-    for _ in 0..3 {
+    // Render 20 panes across all 5 themes & tiny/compact/desktop resolutions
+    for _ in 0..5 {
         assert!(matches!(
             app.theme,
-            ThemePreset::AqroReserve | ThemePreset::AppleGraphite | ThemePreset::BridgeMidnight
+            ThemePreset::AqroReserve
+                | ThemePreset::AppleGraphite
+                | ThemePreset::BridgeMidnight
+                | ThemePreset::AqroDaylight
+                | ThemePreset::HighContrastDark
         ));
         run_frame(&mut app, 1440.0, 900.0, vec![]);
         run_frame(&mut app, 860.0, 560.0, vec![]);
@@ -392,7 +423,8 @@ fn headless_ui_ux_20_panes_themes_modals_and_header_click_hit_testing() {
 
 #[test]
 fn security_profile_manager_blocks_dangerous_env_overrides() {
-    let mut pm = ProfileManager::new();
+    let tmp_home = TempDirGuard::new("profiles");
+    let mut pm = ProfileManager::with_dir(tmp_home.path().to_path_buf());
     for bad_key in [
         "PATH",
         "Path",
@@ -417,5 +449,327 @@ fn security_profile_manager_blocks_dangerous_env_overrides() {
             "ProfileManager failed to reject dangerous env key: {bad_key}"
         );
     }
+}
+
+#[test]
+fn stage2b_c1_focus_switching_modal_escape_priority_and_shortcut_gating() {
+    let tmp_home = TempDirGuard::new("stage2b_focus");
+    let ctx = Context::default();
+    let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), tmp_home.path().to_path_buf());
+
+    let run_frame = |app: &mut AqroApp, events: Vec<Event>| {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1360.0, 840.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            app.render_ui_frame(ctx);
+        });
+    };
+    let key_press = |modifiers: Modifiers, key: Key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+
+    // Insert 2 mock panes so we can test pane-to-pane keyboard focus transitions (C-1)
+    let p1 = app.ws_mgr.insert_pane_into_workspace(
+        None,
+        "mock-pty-1".into(),
+        AgentType::Agy,
+        "AGY".into(),
+        None,
+        None,
+        ".".into(),
+        vec![],
+        SplitDirection::Horizontal,
+    );
+    let p2 = app.ws_mgr.insert_pane_into_workspace(
+        None,
+        "mock-pty-2".into(),
+        AgentType::Claude,
+        "CLAUDE".into(),
+        None,
+        None,
+        ".".into(),
+        vec![],
+        SplitDirection::Horizontal,
+    );
+    app.ws_mgr.focus_pane(&p1);
+    run_frame(&mut app, vec![]);
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(terminal_canvas_id(&p1)),
+        "Active pane p1 should hold terminal focus initially"
+    );
+
+    // Switch active pane with Alt+L while p1 holds terminal canvas focus -> must NOT deadlock!
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::L)]);
+    assert_eq!(
+        app.ws_mgr.active().active_pane_id.as_deref(),
+        Some(p2.as_str())
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(terminal_canvas_id(&p2)),
+        "C-1 deadlock regression: Alt+L must move focus to p2's terminal canvas"
+    );
+
+    // Tiling shortcuts must be gated out in Board and Thread modes
+    app.mode = WorkspaceMode::Board;
+    run_frame(&mut app, vec![]);
+    let pane_count_before = app.ws_mgr.active().panes.len();
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::W)]);
+    assert_eq!(
+        app.ws_mgr.active().panes.len(),
+        pane_count_before,
+        "Alt+W must NOT close panes when in Board mode"
+    );
+
+    app.mode = WorkspaceMode::Thread;
+    run_frame(&mut app, vec![]);
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::M)]);
+    assert!(
+        !app.ws_mgr.active().panes.values().any(|p| p.is_maximized),
+        "Alt+M must NOT maximize panes when in Thread mode"
+    );
+
+    // Back in Code mode, Alt+W closes p2 and moves focus back to p1; closing p1 surrenders focus cleanly
+    app.mode = WorkspaceMode::Code;
+    run_frame(&mut app, vec![]);
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::W)]);
+    assert_eq!(
+        app.ws_mgr.active().active_pane_id.as_deref(),
+        Some(p1.as_str())
+    );
+    assert_eq!(ctx.memory(|m| m.focused()), Some(terminal_canvas_id(&p1)));
+
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::W)]);
+    assert!(app.ws_mgr.active().panes.is_empty());
+    let sb_before = app.sidebar_collapsed;
+    run_frame(&mut app, vec![key_press(Modifiers::CTRL, Key::B)]);
+    assert_ne!(
+        app.sidebar_collapsed, sb_before,
+        "Closing last pane must not leave ghost terminal focus blocking Ctrl+B"
+    );
+
+    // Verify Ctrl+Shift+B, Ctrl+/, Alt+S, Alt+P toggle their modals closed when open
+    app.broadcast_modal.open = true;
+    run_frame(
+        &mut app,
+        vec![key_press(Modifiers::CTRL | Modifiers::SHIFT, Key::B)],
+    );
+    assert!(!app.broadcast_modal.open, "Ctrl+Shift+B should toggle closed");
+
+    app.shortcuts_open = true;
+    run_frame(&mut app, vec![key_press(Modifiers::CTRL, Key::Slash)]);
+    assert!(!app.shortcuts_open, "Ctrl+/ should toggle closed");
+
+    app.skill_modal.open = true;
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::S)]);
+    assert!(!app.skill_modal.open, "Alt+S should toggle closed");
+
+    app.profiles_modal.open = true;
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::P)]);
+    assert!(!app.profiles_modal.open, "Alt+P should toggle closed");
+
+    // Verify reverse z-order Escape priority:
+    // QuitConfirm > Palette > Shortcuts > Broadcast > Profiles > SkillLibrary > Wizard > Launcher > DiffModal
+    app.git_ui.diff_modal = Some(DiffModalState::from_diff(
+        ".".into(),
+        "test".into(),
+        None,
+        String::new(),
+        false,
+    ));
+    app.launcher.open = true;
+    app.wizard_open = true;
+    app.skill_modal.open = true;
+    app.profiles_modal.open = true;
+    app.broadcast_modal.open = true;
+    app.shortcuts_open = true;
+    app.palette_ui.open = true;
+    app.quit_confirm_open = true;
+    run_frame(&mut app, vec![]);
+
+    let esc = vec![key_press(Modifiers::NONE, Key::Escape)];
+    run_frame(&mut app, esc.clone());
+    assert!(!app.quit_confirm_open && app.palette_ui.open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.palette_ui.open && app.shortcuts_open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.shortcuts_open && app.broadcast_modal.open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.broadcast_modal.open && app.profiles_modal.open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.profiles_modal.open && app.skill_modal.open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.skill_modal.open && app.wizard_open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.wizard_open && app.launcher.open);
+    run_frame(&mut app, esc.clone());
+    assert!(!app.launcher.open && app.git_ui.diff_modal.is_some());
+    run_frame(&mut app, esc);
+    assert!(app.git_ui.diff_modal.is_none());
+
+    app.pty_mgr.kill_all();
+}
+
+#[test]
+fn stage2b_launcher_wizard_dot_and_custom_brief_guard() {
+    let tmp_home = TempDirGuard::new("stage2b_guards");
+    let ctx = Context::default();
+    let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), tmp_home.path().to_path_buf());
+
+    let run_frame = |app: &mut AqroApp, events: Vec<Event>| {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1360.0, 840.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            app.render_ui_frame(ctx);
+        });
+    };
+    let key_press = |modifiers: Modifiers, key: Key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+
+    // 1. open_launcher clears stale profile_id when default_for is None, AND Launcher explicit
+    //    "System Default Environment" (profile_id == "") is preserved even when a default profile exists.
+    app.launcher.agent = AgentType::Agy;
+    app.launcher.profile_id = "stale-profile-id".into();
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::N)]);
+    assert!(app.launcher.open);
+    assert!(
+        app.launcher.profile_id.is_empty(),
+        "open_launcher must clear stale profile_id when agent has no default profile"
+    );
+    app.launcher.open = false;
+
+    let def_prof = app
+        .profile_mgr
+        .create(
+            AgentType::Agy,
+            "qa-default-test",
+            "QA Default",
+            "",
+            HashMap::new(),
+        )
+        .expect("create profile");
+    app.profile_mgr.set_default(&def_prof.id);
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::N)]);
+    assert_eq!(app.launcher.profile_id, def_prof.id);
+    // Explicitly choose "System Default Environment" (empty profile_id) and submit via Enter
+    app.launcher.agent = AgentType::Agy;
+    app.launcher.profile_id.clear();
+    app.launcher.cwd = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    run_frame(&mut app, vec![key_press(Modifiers::NONE, Key::Enter)]);
+    assert!(!app.launcher.open);
+    let launched_pane = app
+        .ws_mgr
+        .active_pane()
+        .expect("Launcher Enter should spawn a pane");
+    assert_eq!(
+        launched_pane.profile_id, None,
+        "Explicit System Default Environment (profile_id: None) must NOT be overridden by default_for!"
+    );
+
+    // 2. open_project_wizard handles Path::new(".") without producing empty path
+    app.fallback_cwd = ".".into();
+    run_frame(&mut app, vec![key_press(Modifiers::ALT, Key::O)]);
+    assert!(app.wizard_open);
+    assert!(
+        !app.wizard_state.path.trim().is_empty(),
+        "open_project_wizard must resolve '.' parent to a non-empty path"
+    );
+    app.wizard_open = false;
+
+    // 3. PendingBrief guards against AgentType::Custom by routing brief to Scratchpad
+    let cwd = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let sess = app
+        .pty_mgr
+        .spawn(AgentType::Custom, &cwd, &[], HashMap::new(), 80, 24)
+        .expect("spawn Custom shell");
+    let pid = app.ws_mgr.insert_pane_into_workspace(
+        None,
+        sess.id.clone(),
+        AgentType::Custom,
+        "SHELL".into(),
+        None,
+        None,
+        cwd,
+        vec![],
+        SplitDirection::Horizontal,
+    );
+    app.pending_briefs.push(PendingBrief {
+        session_id: sess.id.clone(),
+        pane_id: pid.clone(),
+        brief: "Task: Safe Guard\n\nDo not run in PowerShell".into(),
+        min_ready_at: Instant::now() - Duration::from_secs(1),
+        deadline_at: Instant::now() + Duration::from_secs(5),
+    });
+    run_frame(&mut app, vec![]);
+    assert!(
+        app.pending_briefs.is_empty(),
+        "PendingBrief for Custom shell should be consumed immediately"
+    );
+    assert!(
+        app.scratchpad_ui
+            .scratchpad_text
+            .contains("Do not run in PowerShell"),
+        "Custom shell brief must be saved to Scratchpad instead of executing as shell command"
+    );
+
+    // 4. Exited pane + task link cleanup when PendingBrief sees exited session
+    if let Ok(mut ex) = sess.exited.lock() {
+        *ex = Some(1);
+    }
+    let task = app.task_mgr.add_task("Early Exit", "Brief", AgentType::Agy, false);
+    app.task_mgr.attach_dispatch(
+        &task.id,
+        app.ws_mgr.active_workspace_id.clone(),
+        pid.clone(),
+        None,
+    );
+    app.pending_briefs.push(PendingBrief {
+        session_id: sess.id.clone(),
+        pane_id: pid,
+        brief: "Should unlink".into(),
+        min_ready_at: Instant::now() - Duration::from_secs(1),
+        deadline_at: Instant::now() + Duration::from_secs(5),
+    });
+    run_frame(&mut app, vec![]);
+    let updated_task = app
+        .task_mgr
+        .tasks
+        .iter()
+        .find(|t| t.id == task.id)
+        .expect("task present");
+    assert!(
+        updated_task.linked_pane_id.is_none() && updated_task.linked_ws_id.is_none(),
+        "Early session exit before brief delivery must unlink task_mgr links"
+    );
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(m, is_err, _)| *is_err && m.contains("exited")),
+        "Early exit before brief delivery must show error toast"
+    );
+
+    app.pty_mgr.kill_all();
 }
 

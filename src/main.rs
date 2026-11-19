@@ -11,6 +11,10 @@ mod ui;
 
 #[cfg(test)]
 mod qa_stress_and_security_tests;
+#[cfg(test)]
+mod qa_button_and_functional_tests;
+#[cfg(test)]
+mod qa_v32_upgrade_tests;
 
 use app::AqroApp;
 use std::sync::Arc;

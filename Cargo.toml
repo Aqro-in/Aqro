@@ -11,7 +11,7 @@ name = "Aqro"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 egui = "0.31"
 portable-pty = "0.8"
 vt100 = "0.15"
@@ -25,6 +25,10 @@ regex = "1.10"
 ureq = { version = "2.10", default-features = false, features = ["native-tls"] }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 arboard = "3.4"
+similar = "2.6"
+nucleo-matcher = "0.3"
+sha2 = "0.10"
+keyring = { version = "3.6", features = ["windows-native"] }
 
 [profile.release]
 opt-level = 3

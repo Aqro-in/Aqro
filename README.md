@@ -1,33 +1,40 @@
-# Aqro (アクロ) — Pure Rust Agent Fleet Studio (v3.0)
+# Aqro (アクロ) — Pure Rust Agent Fleet Studio (v3.2)
 
-> **A 100% Pure Rust, GPU-accelerated desktop workspace for orchestrating autonomous CLI coding agents** (*Antigravity CLI*, *Claude Code*, *OpenCode*, *Hermes CLI*, and native shells).
+> **A 100% Pure Rust, GPU-accelerated desktop workspace for orchestrating autonomous CLI coding agents** (*Antigravity*, *Claude Code*, *OpenCode*, *Hermes*, *Codex CLI*, *Gemini CLI*, *Aider*, and native shells).
 > Crafted with **Apple** spatial precision, **Herdr** live agent state telemetry, and **BridgeMind** multi-mode execution (`Code | Board | Thread`).
 
 ---
 
-## ✨ Design & UX Pillars (v3.0)
+## ✨ Design & UX Pillars (v3.2)
 
-1. **Apple-Inspired Frameless Spatial Chrome & Multi-Theme Studio (`Alt+T`)**
-   - Custom unified 40px frameless window bar with native edge/corner resize handles, crisp anti-aliased GPU vector icons (`src/ui/icons.rs`), dual-depth cards with specular top hairlines, and 160ms spring-interpolated layout transitions.
+1. **Spatial Chrome, 5 Studio Themes (`Alt+T`) & 2D Tiling Navigation**
+   - Custom unified 40px frameless window bar with native edge/corner resize handles, crisp anti-aliased GPU vector icons (`src/ui/icons.rs`), specular top hairlines, and `F6` / `Shift+F6` keyboard landmark focus cycling (`Header` → `Sidebar` → `Canvas` → `Right Drawer`).
+   - 2D geometric pane focus & swap (`Alt+H/J/K/L`, `Alt+Arrows`, `Alt+Shift+Arrows`) plus live split resizing (`Alt+Ctrl+Arrows`).
    - Instant runtime theme switching (`~/.aqro/settings.json`):
-     - **Aqro Reserve** (Warm Espresso `#110D0A` + Champagne Gold `#D4AF37`)
-     - **Apple Pro Graphite** (macOS Space Black `#0E1014` + System Blue `#4DA3FF`)
-     - **Bridge Midnight** (Deep Slate `#0B101B` + Electric Indigo `#818CF8`)
+     - **Aqro Reserve** (Warm Espresso `#110D0A` + Champagne Gold `#D8B442`)
+     - **Apple Pro Graphite** (Space Black `#0E1014` + System Blue `#52A8FF`)
+     - **Bridge Midnight** (Deep Slate `#0B101B` + Electric Indigo `#8B95FA`)
+     - **Aqro Daylight** (Warm Stone Light `#F4F0E8` + Amber Ink `#7A5400`)
+     - **High Contrast Dark** (WCAG AAA `#050507` + High-Vis Gold `#FFD447`)
 
-2. **Herdr-Inspired Live Agent Telemetry & Glanceable Fleet Roster**
-   - Every PTY stream is analyzed in real time (`src/managers/pty.rs`) to surface live agent state across pane headers, workspace tabs, and the `ACTIVE FLEET` sidebar:
-     - **Working** (pulsing emerald halo — actively streaming output)
-     - **Needs You** (urgent amber beacon + header rollup pill + **`Alt+U` 1-click jump** + inline **`[✓ Approve (y)]` `[✕ Deny (n)]` `[↵ Enter]`** banner directly inside the pane!)
-     - **Done** (cerulean badge when an unfocused agent completes a work burst)
-     - **Idle** / **Exited**
+2. **Live Telemetry, Session Persistence & Dormant Wake**
+   - Real-time PTY stream analysis (`src/managers/pty.rs`) surfaces **Working**, **Needs You** (`Alt+U` 1-click jump + inline **`[✓ Approve (y)]` `[✕ Deny (n)]` `[↵ Enter]`**), **Done**, **Idle**, and **Exited**, plus turn/token/cost telemetry hints and fleet summaries.
+   - Workspace layouts and scrollback snapshots (`~/.aqro/sessions.json`) persist across restarts with **Wake** / **Wake All Dormant** strategies (native CLI resume, fresh launch, or custom shell).
 
-3. **BridgeMind-Inspired Operational Modes (`Ctrl+1` / `Ctrl+2` / `Ctrl+3`)**
-   - **`Code` Mode (`Ctrl+1`)**: Recursive binary-tree GPU tiling + floating panes, drag-to-snap halves/swaps, and **1-Click Squad Topologies** (*Pair Squad: AGY + Claude*, *Full-Stack Triad*, *4× Swarm Grid*).
-   - **`Board` Mode (`Ctrl+2` — Mission Control Kanban)**: Persistent 4-column Kanban board (`Backlog` → `In Progress` → `Needs Review` → `Shipped` in `~/.aqro/tasks.json`). Write a structured **Brief**, choose a CLI teammate, toggle **Git Worktree Isolation**, and click **`▶ Dispatch`** to auto-provision a branch worktree, spawn the agent, inject the brief, and mirror live telemetry onto the card.
-   - **`Thread` Mode (`Ctrl+3` — Clean Transcript & Prompt Composer)**: Distraction-free readable output stream with 1-click `Approve (y)` / `Reject (n)` / `Interrupt` / `Save Snapshot to Scratchpad`, paired with a multiline **Natural-Language Prompt Composer** (`Ctrl+Enter` via Bracketed Paste).
+3. **Omni-Spotlight (`Ctrl+K`), Kanban Drag-and-Drop & Inter-Agent Handoffs**
+   - **`Code` Mode (`Ctrl+1`)**: Recursive binary-tree GPU tiling + floating panes, drag-to-snap halves/swaps, clickable file/URL link detection (`OpenFileLink` → Split Diff Studio or configured external editor), and **1-Click Squad Topologies**.
+   - **`Board` Mode (`Ctrl+2` — Mission Control Kanban)**: Persistent 4-column Kanban board (`Backlog` → `In Progress` → `Needs Review` → `Shipped` in `~/.aqro/tasks.json`) with drag-and-drop reordering, base-branch selection, worktree safety inspection on Shipped moves, and **`▶ Dispatch`**.
+   - **`Thread` Mode (`Ctrl+3`)**: Structured block transcript parser (`src/ui/thread_parser.rs`) for markdown, code fences, tool calls, and diffs, paired with a multiline Prompt Composer (`Ctrl+Enter`) and **Inter-Agent Handoffs** across panes.
+   - **Omni-Spotlight (`Ctrl+K`)**: Unified scoped search (`@panes`, `>commands`, `#tasks`, `/files`, `:prompts`) with frecency ranking.
 
-4. **1-Click Git Worktree Isolation (`git worktree add`)**
-   - Available in both the **Session Launcher (`Alt+N`)** and **Kanban Dispatch**: automatically provisions `<repo>-worktrees/<slug>` on branch `aqro/<slug>` so parallel agents never collide on files or staging indexes.
+4. **Split Diff Studio, Inline Review Comments & Worktree Collision Radar**
+   - Virtualized side-by-side / unified diff viewer (`src/ui/diff_viewer.rs`) with syntax highlighting (`src/ui/syntax.rs`), hunk staging/discard, inline line review comments, and **`SendReview`** directly to an active coding agent pane.
+   - 1-click **Git Worktree Isolation** with custom base branches and periodic **Fleet Collision Radar** highlighting concurrent edits across worktrees.
+
+5. **Execution Policy Guardrails, Profiles & Tamper-Evident Audit Log (`Alt+A`)**
+   - Risk classifier (`src/managers/policy.rs`) with `Guarded` (default), `WorkspaceSafe`, and `Unrestricted` modes across terminal dispatch, broadcast, quick replies, and git pushes.
+   - Isolated multi-account profiles (`Alt+P`) with OS credential vault / redacted env inspection, plus a SHA-256 hash-chained **Audit Log** (`src/managers/audit.rs`, `Alt+A`).
+   - Prompt Vault templates (`{{branch}}`, `{{diff}}`, `{{file}}`, `{{input:...}}`) with live `TemplatePreview` and token estimates.
 
 ---
 
@@ -37,26 +44,30 @@
 | :--- | :--- |
 | `Ctrl + 1` / `2` / `3` | Switch Mode: **Code** / **Board** / **Thread** |
 | `Alt + U` | Jump to Next Blocked Agent (**Needs You**) |
-| `Alt + T` | Cycle Studio Theme (Reserve Gold / Apple Graphite / Bridge Midnight) |
-| `Ctrl + K` / `F1` | Open Spotlight Command Palette |
+| `Alt + T` | Cycle 5 Studio Themes |
+| `Ctrl + K` / `Ctrl + Shift + P` / `F1` | Open Omni-Spotlight Command Palette |
+| `F6` / `Shift + F6` | Cycle Keyboard Region Focus (`Header` / `Sidebar` / `Canvas` / `Drawer`) |
 | `Alt + N` | Open Agent Session & Worktree Launcher |
 | `Alt + O` | Open 5-Step New Project Wizard |
 | `Ctrl + O` | Open Existing Folder on Disk |
 | `Ctrl + B` / `Alt + B` | Toggle Fleet & Spaces Sidebar |
-| `Alt + Shift + H` / `V` | Split Active Pane Right / Down |
-| `Alt + H / J / K / L` | Spatial Focus Navigation |
-| `Alt + Shift + Arrows` | Swap Active Pane Spatially |
-| `Alt + F` / `Alt + M` | Toggle Floating Window / Maximize Active Pane |
-| `Alt + E` / `Alt + R` | Equalize Splits 50/50 / Rotate Split Directions |
-| `Alt + W` | Close Active Terminal Pane |
+| `Alt + Shift + H` / `V` | Split Active Pane Right / Down *(Code mode)* |
+| `Alt + H / J / K / L / Arrows` | 2D Spatial Focus Navigation *(Code mode)* |
+| `Alt + Shift + Arrows` | Swap Active Pane Spatially *(Code mode)* |
+| `Alt + Ctrl + Arrows` | Resize Active Split Ratio *(Code mode)* |
+| `Drag Pane Header` | Interactive Snap / Swap / Perimeter Split *(Code mode)* |
+| `Alt + F` / `Alt + M` | Toggle Floating Window / Maximize Active Pane *(Code mode)* |
+| `Alt + E` / `Alt + R` | Equalize Splits 50/50 / Rotate Split Directions *(Code mode)* |
+| `Alt + W` | Close Active Terminal Pane *(Code mode)* |
 | `Alt + 1 .. 9` | Switch Workspace Tab 1–9 |
 | `Ctrl + F` | In-Terminal Search (Regex / Case / Whole Word) |
 | `Ctrl + Shift + C` / `V` | Copy Terminal Selection / Paste Clipboard |
+| `Ctrl + Enter` *(Thread)* | Send Thread Prompt Composer |
 | `Ctrl + Shift + B` | Multi-Cast Broadcast Command Input |
 | `Alt + C` | Toggle Shared Scratchpad & Prompt Vault |
 | `Alt + G` | Toggle Git Source Control Drawer |
-| `Alt + S` | Open Skill Library & Marketplace |
-| `Alt + P` | Open Multi-Account Profile Isolation Manager |
+| `Alt + A` | Toggle Policy Audit Log Viewer |
+| `Alt + S` / `Alt + P` | Open Skill Library / Multi-Account Profiles |
 | `Ctrl + /` | Open Keyboard Shortcuts Reference |
 
 ---

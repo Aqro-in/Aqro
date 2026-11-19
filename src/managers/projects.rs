@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::managers::{aqro_home, atomic_write, backup_corrupt_file, system32_exe};
+use crate::managers::{aqro_home, atomic_write, backup_corrupt_file};
+#[cfg(target_os = "windows")]
+use crate::managers::system32_exe;
 use crate::types::{AgentType, Project};
 
 pub struct ProjectManager {
@@ -13,7 +15,12 @@ pub struct ProjectManager {
 
 impl ProjectManager {
     pub fn new() -> Self {
-        let projects_file = aqro_home().join("projects.json");
+        Self::with_dir(aqro_home())
+    }
+
+    pub fn with_dir(dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&dir);
+        let projects_file = dir.join("projects.json");
         let mut mgr = Self {
             projects_file,
             projects: Vec::new(),
@@ -24,31 +31,39 @@ impl ProjectManager {
 
     fn load(&mut self) {
         if self.projects_file.exists() {
-            if let Ok(raw) = fs::read_to_string(&self.projects_file) {
-                match serde_json::from_str::<Vec<Project>>(&raw) {
-                    Ok(parsed) => self.projects = parsed,
-                    Err(_) => backup_corrupt_file(&self.projects_file),
+            match fs::read(&self.projects_file) {
+                Ok(bytes) => {
+                    if let Ok(raw) = std::str::from_utf8(&bytes) {
+                        if let Ok(parsed) = serde_json::from_str::<Vec<Project>>(raw) {
+                            self.projects = parsed;
+                            return;
+                        }
+                    }
+                    backup_corrupt_file(&self.projects_file);
+                }
+                Err(_) => {
+                    // Transient read error: avoid overwriting existing projects.json
+                    return;
                 }
             }
         }
 
-        if self.projects.is_empty() {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let name = cwd
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Aqro".to_string());
-            self.projects.push(Project {
-                id: "proj_default".to_string(),
-                name,
-                path: normalize_path_display(&cwd),
-                active_skills: Vec::new(),
-                default_agent: AgentType::Agy,
-                default_profile_id: None,
-                last_opened: Utc::now().to_rfc3339(),
-            });
-            self.save();
-        }
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let name = cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Aqro".to_string());
+        self.projects.push(Project {
+            id: "proj_default".to_string(),
+            name,
+            path: normalize_path_display(&cwd),
+            active_skills: Vec::new(),
+            default_agent: AgentType::Agy,
+            default_profile_id: None,
+            last_opened: Utc::now().to_rfc3339(),
+        });
+        self.save();
     }
 
     fn save(&self) {
@@ -63,6 +78,14 @@ impl ProjectManager {
         sorted
     }
 
+    pub fn find_by_path(&self, path: &str) -> Option<Project> {
+        let norm_target = normalize_key(path);
+        self.projects
+            .iter()
+            .find(|p| normalize_key(&p.path) == norm_target)
+            .cloned()
+    }
+
     pub fn register(
         &mut self,
         name: Option<&str>,
@@ -70,17 +93,24 @@ impl ProjectManager {
         default_agent: AgentType,
         active_skills: Vec<String>,
     ) -> Project {
-        let norm_target = normalize_key(path);
-        let clean_path = path.trim_end_matches(['\\', '/']).to_string();
+        let clean_path = clean_display_path(path);
+        let norm_target = normalize_key(&clean_path);
         let inferred_name = name
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
             .or_else(|| {
                 Path::new(&clean_path)
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
             })
-            .unwrap_or_else(|| "Project".to_string());
+            .unwrap_or_else(|| {
+                if clean_path.is_empty() {
+                    "Project".to_string()
+                } else {
+                    clean_path.clone()
+                }
+            });
 
         let now = Utc::now().to_rfc3339();
 
@@ -90,10 +120,9 @@ impl ProjectManager {
             .find(|p| normalize_key(&p.path) == norm_target)
         {
             existing.name = inferred_name;
+            existing.path = clean_path;
             existing.default_agent = default_agent;
-            if !active_skills.is_empty() {
-                existing.active_skills = active_skills;
-            }
+            existing.active_skills = active_skills;
             existing.last_opened = now;
             let out = existing.clone();
             self.save();
@@ -126,13 +155,18 @@ impl ProjectManager {
     }
 
     /// Safe OS Explorer reveal pinned to trusted system binary with zero shell interpolation
-    pub fn reveal_in_explorer(target_path: &str) {
-        let p = Path::new(target_path);
+    pub fn reveal_in_explorer(target_path: &str) -> Result<(), String> {
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return Err("Path is empty".to_string());
+        }
+        let p = Path::new(trimmed);
         if !p.exists() {
-            return;
+            return Err(format!("Path does not exist: {trimmed}"));
         }
         #[cfg(target_os = "windows")]
         {
+            use std::os::windows::process::CommandExt;
             let sys_root = std::env::var_os("SystemRoot")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -142,28 +176,126 @@ impl ProjectManager {
             } else {
                 system32_exe("explorer.exe")
             };
-            let _ = Command::new(bin).arg(p).spawn();
+            let abs = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let mut win_path = abs.to_string_lossy().replace('/', "\\");
+            if let Some(stripped) = win_path.strip_prefix(r"\\?\UNC\") {
+                win_path = format!(r"\\{stripped}");
+            } else if let Some(stripped) = win_path.strip_prefix(r"\\?\") {
+                win_path = stripped.to_string();
+            }
+            if win_path.contains(['"', '\0', '\r', '\n']) {
+                return Err("Invalid characters in target path".to_string());
+            }
+            let mut cmd = Command::new(bin);
+            if p.is_file() {
+                cmd.raw_arg(format!("/select,\"{win_path}\""));
+            } else {
+                cmd.arg(&win_path);
+            }
+            cmd.spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to open Explorer: {e}"))
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = Command::new("/usr/bin/open").arg(p).spawn();
+            let mut cmd = Command::new("/usr/bin/open");
+            if p.is_file() {
+                cmd.arg("-R");
+            }
+            cmd.arg(p)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to open Finder: {e}"))
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let _ = Command::new("xdg-open").arg(p).spawn();
+            let open_target = if p.is_file() {
+                p.parent().unwrap_or(p)
+            } else {
+                p
+            };
+            Command::new("xdg-open")
+                .arg(open_target)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to open file manager: {e}"))
         }
     }
 }
 
+impl Default for ProjectManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn normalize_key(path: &str) -> String {
-    path.trim()
-        .trim_end_matches(['\\', '/'])
-        .replace('\\', "/")
-        .to_lowercase()
+    let mut s = path.trim().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/UNC/") {
+        s = format!("//{rest}");
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+
+    let is_unc = s.starts_with("//") && !s.starts_with("///");
+    let rest = if is_unc { &s[2..] } else { s.as_str() };
+    let mut collapsed = String::with_capacity(s.len());
+    if is_unc {
+        collapsed.push_str("//");
+    }
+    let mut prev_slash = false;
+    for ch in rest.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+            collapsed.push(ch);
+        }
+    }
+
+    while collapsed.ends_with('/') {
+        let b = collapsed.as_bytes();
+        if b.len() == 1 {
+            break;
+        }
+        if b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
+            break;
+        }
+        collapsed.pop();
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        collapsed.to_lowercase()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        collapsed
+    }
+}
+
+fn clean_display_path(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    while s.ends_with(['\\', '/']) {
+        let bytes = s.as_bytes();
+        if bytes.len() == 1 {
+            break;
+        }
+        if bytes.len() == 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            break;
+        }
+        s.pop();
+    }
+    s
 }
 
 fn normalize_path_display(p: &Path) -> String {
-    p.to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_string()
+    clean_display_path(&p.to_string_lossy())
 }
