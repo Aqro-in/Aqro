@@ -8,7 +8,8 @@ use crate::crew::identity::{
     pane_display_name, pane_display_with_handle, resolve_spawn_identity,
 };
 use crate::crew::native_session::{
-    prepare_fresh_launch_args_and_native, resolve_wake_resume_args,
+    agent_supports_discovery, is_valid_native_session_id, prepare_fresh_launch_args_and_native,
+    resolve_wake_resume_args, DiscoverCtx, DiscoverEnvPaths, NativeDiscoveryWorker,
 };
 use crate::managers::agents::{resolve_binary_path, AgentDetector};
 use crate::managers::audit::{AuditEventKind, AuditLogger};
@@ -108,6 +109,8 @@ pub struct AqroApp {
     pub task_mgr: TaskBoardManager,
     pub pty_mgr: PtyManager,
     pub git_worker: GitWorker,
+    pub discovery_worker: NativeDiscoveryWorker,
+    discovery_pending_panes: HashMap<String, String>,
     pub ws_mgr: WorkspaceManager,
     pub session_store: SessionStore,
     pub audit_logger: AuditLogger,
@@ -245,6 +248,7 @@ impl AqroApp {
         let skill_lib = SkillLibrary::with_dir(home_dir.join("skills"));
         let initial_scratchpad = vault_mgr.load_scratchpad();
         let git_worker = GitWorker::new(egui_ctx.clone());
+        let discovery_worker = NativeDiscoveryWorker::new(egui_ctx.clone());
         git_worker.send(GitRequest::Refresh {
             cwd: initial_cwd.clone(),
         });
@@ -271,6 +275,8 @@ impl AqroApp {
             task_mgr,
             pty_mgr: PtyManager::new(egui_ctx),
             git_worker,
+            discovery_worker,
+            discovery_pending_panes: HashMap::new(),
             ws_mgr,
             session_store,
             audit_logger,
@@ -956,6 +962,93 @@ impl AqroApp {
         };
     }
 
+    fn schedule_native_discovery(&mut self, session_id: String, ctx: DiscoverCtx) {
+        if !agent_supports_discovery(ctx.agent) {
+            return;
+        }
+        self.discovery_pending_panes
+            .insert(ctx.pane_id.clone(), session_id.clone());
+        self.discovery_worker.schedule(session_id, ctx);
+    }
+
+    fn cancel_native_discovery(&mut self, pane_id: &str) {
+        if self.discovery_pending_panes.remove(pane_id).is_some() {
+            self.discovery_worker.cancel(pane_id);
+        }
+    }
+
+    fn poll_native_discovery(&mut self, ctx: &Context) {
+        let mut drained = 0usize;
+        while drained < 256 {
+            let Some(res) = self.discovery_worker.try_recv() else {
+                break;
+            };
+            drained += 1;
+            if !is_valid_native_session_id(res.agent, &res.native.id) {
+                continue;
+            }
+            let already_claimed = self.ws_mgr.workspaces.iter().any(|ws| {
+                ws.panes.values().any(|p| {
+                    p.id != res.pane_id
+                        && p.agent == res.agent
+                        && p.native.as_ref().is_some_and(|n| n.id == res.native.id)
+                })
+            });
+            if already_claimed {
+                continue;
+            }
+            let mut applied = false;
+            for ws in &mut self.ws_mgr.workspaces {
+                if let Some(p) = ws.panes.get_mut(&res.pane_id) {
+                    if p.session_id == res.session_id
+                        && p.agent == res.agent
+                        && p.native.is_none()
+                    {
+                        p.native = Some(res.native);
+                        applied = true;
+                    }
+                    break;
+                }
+            }
+            if applied {
+                self.discovery_pending_panes.remove(&res.pane_id);
+                self.session_dirty = true;
+            }
+        }
+        if drained >= 256 {
+            ctx.request_repaint();
+        }
+
+        if self.discovery_pending_panes.is_empty() {
+            return;
+        }
+        let pending: Vec<(String, String)> = self
+            .discovery_pending_panes
+            .iter()
+            .map(|(p, s)| (p.clone(), s.clone()))
+            .collect();
+        for (pane_id, session_id) in pending {
+            let Some(pane) = self.find_pane_across_workspaces(&pane_id) else {
+                self.cancel_native_discovery(&pane_id);
+                continue;
+            };
+            if pane.session_id != session_id || pane.native.is_some() {
+                self.cancel_native_discovery(&pane_id);
+                continue;
+            }
+            match self.pty_mgr.get(&session_id) {
+                None => {
+                    self.cancel_native_discovery(&pane_id);
+                }
+                Some(sess) if sess.is_exited().is_some() => {
+                    self.discovery_pending_panes.remove(&pane_id);
+                    self.discovery_worker.trigger_on_exit(&pane_id, &session_id);
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
     fn wake_pane(
         &mut self,
         ctx: &Context,
@@ -976,6 +1069,7 @@ impl AqroApp {
             pane.profile_id
                 .as_deref()
                 .filter(|pid| self.profile_mgr.get(pid).is_some())
+                .map(|s| s.to_string())
         };
 
         let mut fresh_native = None;
@@ -992,7 +1086,7 @@ impl AqroApp {
                     pane.agent,
                     &args,
                     pane_display_name(&pane),
-                    resolved_profile,
+                    resolved_profile.as_deref(),
                 );
                 fresh_native = native_ref;
                 (pane.agent, launch_args)
@@ -1000,7 +1094,9 @@ impl AqroApp {
             WakeStrategy::Shell => (AgentType::Custom, Vec::new()),
         };
 
-        let scoped_env = self.profile_mgr.scoped_env(resolved_profile);
+        let scoped_env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
+        let env_paths = DiscoverEnvPaths::from_env(&scoped_env);
+        let spawn_at_ms = chrono::Utc::now().timestamp_millis();
 
         match self
             .pty_mgr
@@ -1011,7 +1107,9 @@ impl AqroApp {
                 let is_fb = sess.is_fallback_shell;
                 let fb_reason = sess.fallback_reason.clone();
                 let now_ts = chrono::Utc::now().timestamp();
-                self.ws_mgr.mark_pane_live(&pane.id, sid);
+                self.cancel_native_discovery(&pane.id);
+                self.ws_mgr.mark_pane_live(&pane.id, sid.clone());
+                let mut needs_discovery = false;
                 for ws in &mut self.ws_mgr.workspaces {
                     if let Some(p) = ws.panes.get_mut(&pane.id) {
                         p.last_active_at = Some(now_ts);
@@ -1029,8 +1127,23 @@ impl AqroApp {
                             }
                             WakeStrategy::Resume => {}
                         }
+                        needs_discovery = !is_fb && p.native.is_none();
                         break;
                     }
+                }
+                if needs_discovery {
+                    self.schedule_native_discovery(
+                        sid,
+                        DiscoverCtx {
+                            pane_id: pane.id.clone(),
+                            agent: spawn_agent,
+                            cwd: pane.cwd.clone(),
+                            profile_id: resolved_profile,
+                            spawn_at: spawn_at_ms / 1000,
+                            spawn_at_ms,
+                            env_paths,
+                        },
+                    );
                 }
                 self.audit_logger.log(
                     AuditEventKind::SessionSpawn,
@@ -1338,6 +1451,7 @@ impl AqroApp {
         }
         self.pane_ui.remove(pane_id);
         self.pending_briefs.retain(|pb| pb.pane_id != pane_id);
+        self.cancel_native_discovery(pane_id);
         self.task_mgr.clear_links_for_pane(pane_id);
         self.session_store.remove_pane_snapshot(pane_id);
         if let Some(sid) = self.ws_mgr.remove_pane(pane_id) {
@@ -1365,6 +1479,7 @@ impl AqroApp {
                 }
                 self.pane_ui.remove(pid);
                 self.session_store.remove_pane_snapshot(pid);
+                self.cancel_native_discovery(pid);
             }
             self.pending_briefs
                 .retain(|pb| !pane_ids.iter().any(|pid| pid == &pb.pane_id));
@@ -1518,6 +1633,8 @@ impl AqroApp {
         );
 
         let scoped_env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
+        let env_paths = DiscoverEnvPaths::from_env(&scoped_env);
+        let spawn_at_ms = chrono::Utc::now().timestamp_millis();
         match self.pty_mgr.spawn(agent, cwd, &launch_args, scoped_env, 100, 30) {
             Ok(sess) => {
                 let title = match &profile_alias {
@@ -1528,6 +1645,7 @@ impl AqroApp {
                 let sid = sess.id.clone();
                 let is_fb = sess.is_fallback_shell;
                 let fb_reason = sess.fallback_reason.clone();
+                let resolved_profile_copy = resolved_profile.clone();
                 let pane_id = self.ws_mgr.insert_pane_splitting_target(
                     target_ws_id,
                     explicit_split_target,
@@ -1541,6 +1659,7 @@ impl AqroApp {
                     split_dir,
                 );
 
+                let needs_discovery = !is_fb && pre_assigned_native.is_none();
                 let ws_id = target_ws_id
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| self.ws_mgr.active_workspace_id.clone());
@@ -1554,6 +1673,20 @@ impl AqroApp {
                         p.native = if is_fb { None } else { pre_assigned_native };
                         p.last_active_at = Some(chrono::Utc::now().timestamp());
                     }
+                }
+                if needs_discovery {
+                    self.schedule_native_discovery(
+                        sid.clone(),
+                        DiscoverCtx {
+                            pane_id: pane_id.clone(),
+                            agent,
+                            cwd: sess.cwd.clone(),
+                            profile_id: resolved_profile_copy,
+                            spawn_at: spawn_at_ms / 1000,
+                            spawn_at_ms,
+                            env_paths,
+                        },
+                    );
                 }
 
                 self.audit_logger.log(
@@ -1891,6 +2024,7 @@ impl AqroApp {
         let dropped_brief = self.pending_briefs.len() != before_briefs;
 
         self.pane_ui.remove(pane_id);
+        self.cancel_native_discovery(pane_id);
         self.task_mgr.clear_links_for_pane(pane_id);
         self.pty_mgr.kill(&pane.session_id);
 
@@ -1903,6 +2037,8 @@ impl AqroApp {
                 .map(|s| s.to_string())
         };
         let env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
+        let env_paths = DiscoverEnvPaths::from_env(&env);
+        let spawn_at_ms = chrono::Utc::now().timestamp_millis();
         let (restart_args, pre_assigned_native) = prepare_fresh_launch_args_and_native(
             pane.agent,
             &pane.args,
@@ -1916,11 +2052,26 @@ impl AqroApp {
             Ok(new_sess) => {
                 let is_fb = new_sess.is_fallback_shell;
                 let fb_reason = new_sess.fallback_reason.clone();
+                let needs_discovery = !is_fb && pre_assigned_native.is_none();
                 if let Some(p) = self.ws_mgr.active_mut().panes.get_mut(pane_id) {
                     p.session_id = new_sess.id.clone();
                     p.lifecycle = PaneLifecycle::Live;
                     p.native = if is_fb { None } else { pre_assigned_native };
                     p.last_active_at = Some(chrono::Utc::now().timestamp());
+                }
+                if needs_discovery {
+                    self.schedule_native_discovery(
+                        new_sess.id.clone(),
+                        DiscoverCtx {
+                            pane_id: pane_id.to_string(),
+                            agent: pane.agent,
+                            cwd: pane.cwd.clone(),
+                            profile_id: resolved_profile,
+                            spawn_at: spawn_at_ms / 1000,
+                            spawn_at_ms,
+                            env_paths,
+                        },
+                    );
                 }
                 self.audit_logger.log(
                     AuditEventKind::SessionSpawn,
@@ -2578,6 +2729,7 @@ impl AqroApp {
         }
 
         // Poll completed background Git Worktree provisioning jobs
+        self.poll_native_discovery(ctx);
         let mut completed_jobs = Vec::new();
         let mut pending_jobs = Vec::new();
         for job_entry in std::mem::take(&mut self.worktree_jobs) {
@@ -4652,6 +4804,152 @@ mod app_security_tests {
         assert_eq!(restored_p1.custom_title.as_deref(), Some("Builder"));
         assert_eq!(restored_p1.role_alias.as_deref(), Some("@builder"));
         assert_eq!(restored_p1.color_idx, Some(3));
+        drop(reloaded);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_2_2_app_discovery_channel_and_s18_duplicate_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_step22_ui_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ctx = Context::default();
+        let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), dir.clone());
+        app.discovery_worker = NativeDiscoveryWorker::with_delays(
+            Some(ctx.clone()),
+            [
+                Duration::from_secs(30),
+                Duration::from_secs(60),
+                Duration::from_secs(120),
+            ],
+        );
+
+        let codex_home = dir.join("codex_store");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let db_path = codex_home.join("state_5.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE threads (
+                id TEXT PRIMARY KEY,
+                cwd TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+
+        let cwd = r"C:\repo\app22".to_string();
+        let p1 = app.ws_mgr.insert_pane_into_workspace(
+            None,
+            "sess-codex-1".into(),
+            AgentType::Codex,
+            "CODEX".into(),
+            None,
+            None,
+            cwd.clone(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let p2 = app.ws_mgr.insert_pane_into_workspace(
+            None,
+            "sess-codex-2".into(),
+            AgentType::Codex,
+            "CODEX".into(),
+            None,
+            None,
+            cwd.clone(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+
+        let spawn_ms = 1_796_226_000_000_i64;
+        let env_paths = DiscoverEnvPaths {
+            codex_home: Some(codex_home),
+            ..Default::default()
+        };
+        app.schedule_native_discovery(
+            "sess-codex-1".to_string(),
+            DiscoverCtx {
+                pane_id: p1.clone(),
+                agent: AgentType::Codex,
+                cwd: cwd.clone(),
+                profile_id: None,
+                spawn_at: spawn_ms / 1000,
+                spawn_at_ms: spawn_ms,
+                env_paths: env_paths.clone(),
+            },
+        );
+
+        conn.execute(
+            "INSERT INTO threads VALUES (?1, ?2, ?3, ?4, 0)",
+            rusqlite::params![
+                "01a2374d-9999-8888-7777-666666665555",
+                r"\\?\C:\repo\app22",
+                spawn_ms / 1000 + 1,
+                spawn_ms + 1_000
+            ],
+        )
+        .unwrap();
+
+        // Trigger on-exit probe off the UI thread and poll results on UI thread
+        app.discovery_worker.trigger_on_exit(&p1, "sess-codex-1");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            app.poll_native_discovery(&ctx);
+            if app.ws_mgr.active().panes[&p1].native.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let p1_native = app.ws_mgr.active().panes[&p1]
+            .native
+            .clone()
+            .expect("p1 native session must be populated from background discovery");
+        assert_eq!(p1_native.id, "01a2374d-9999-8888-7777-666666665555");
+        assert!(p1_native.exact);
+        assert!(app.session_dirty);
+
+        // Duplicate-ownership guard: p2 must NOT claim the same native ID already owned by p1
+        app.schedule_native_discovery(
+            "sess-codex-2".to_string(),
+            DiscoverCtx {
+                pane_id: p2.clone(),
+                agent: AgentType::Codex,
+                cwd,
+                profile_id: None,
+                spawn_at: spawn_ms / 1000,
+                spawn_at_ms: spawn_ms,
+                env_paths,
+            },
+        );
+        app.discovery_worker.trigger_on_exit(&p2, "sess-codex-2");
+        std::thread::sleep(Duration::from_millis(80));
+        app.poll_native_discovery(&ctx);
+        assert!(
+            app.ws_mgr.active().panes[&p2].native.is_none(),
+            "p2 must not steal a native session ID already claimed by p1"
+        );
+
+        // Persist and reload -> p1 native survives on PaneState
+        app.persist_session_state(false);
+        drop(conn);
+        drop(app);
+
+        let ctx2 = Context::default();
+        let reloaded = AqroApp::new_with_ctx_and_home(ctx2, dir.clone());
+        assert_eq!(
+            reloaded.ws_mgr.active().panes[&p1]
+                .native
+                .as_ref()
+                .map(|n| n.id.as_str()),
+            Some("01a2374d-9999-8888-7777-666666665555")
+        );
         drop(reloaded);
 
         let _ = std::fs::remove_dir_all(&dir);
