@@ -520,6 +520,8 @@ mod tests {
             role_alias: handle.map(str::to_string),
             custom_title: name.map(str::to_string),
             color_idx,
+            native: None,
+            last_active_at: None,
         }
     }
 

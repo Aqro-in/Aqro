@@ -5,8 +5,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::crew::identity::{
-    claude_launch_args_with_name, pane_display_name, pane_display_with_handle,
-    resolve_spawn_identity,
+    pane_display_name, pane_display_with_handle, resolve_spawn_identity,
+};
+use crate::crew::native_session::{
+    prepare_fresh_launch_args_and_native, resolve_wake_resume_args,
 };
 use crate::managers::agents::{resolve_binary_path, AgentDetector};
 use crate::managers::audit::{AuditEventKind, AuditLogger};
@@ -16,9 +18,7 @@ use crate::managers::profiles::ProfileManager;
 use crate::managers::projects::{normalize_key, ProjectManager};
 use crate::managers::prompts::{PromptContext, PromptVaultManager};
 use crate::managers::pty::{PtyManager, TerminalSession};
-use crate::managers::session_store::{
-    resolve_native_resume_args, SessionStore, MAX_SNAPSHOT_LINES,
-};
+use crate::managers::session_store::{SessionStore, MAX_SNAPSHOT_LINES};
 use crate::managers::skills::SkillLibrary;
 use crate::managers::tasks::TaskBoardManager;
 use crate::managers::{apply_no_window, aqro_home, system32_exe};
@@ -970,16 +970,17 @@ impl AqroApp {
             return false;
         }
 
+        let resolved_profile = if strategy == WakeStrategy::Shell || pane.agent == AgentType::Custom {
+            None
+        } else {
+            pane.profile_id
+                .as_deref()
+                .filter(|pid| self.profile_mgr.get(pid).is_some())
+        };
+
+        let mut fresh_native = None;
         let (spawn_agent, spawn_args) = match strategy {
-            WakeStrategy::Resume => {
-                let mut args = resolve_native_resume_args(pane.agent, &pane.cwd);
-                for a in &pane.args {
-                    if !args.contains(a) {
-                        args.push(a.clone());
-                    }
-                }
-                (pane.agent, args)
-            }
+            WakeStrategy::Resume => (pane.agent, resolve_wake_resume_args(&pane)),
             WakeStrategy::Fresh => {
                 let args = if pane.args.is_empty() && pane.agent != AgentType::Custom {
                     self.profile_mgr
@@ -987,20 +988,18 @@ impl AqroApp {
                 } else {
                     pane.args.clone()
                 };
-                let launch_args =
-                    claude_launch_args_with_name(pane.agent, &args, pane_display_name(&pane));
+                let (launch_args, native_ref) = prepare_fresh_launch_args_and_native(
+                    pane.agent,
+                    &args,
+                    pane_display_name(&pane),
+                    resolved_profile,
+                );
+                fresh_native = native_ref;
                 (pane.agent, launch_args)
             }
             WakeStrategy::Shell => (AgentType::Custom, Vec::new()),
         };
 
-        let resolved_profile = if spawn_agent == AgentType::Custom {
-            None
-        } else {
-            pane.profile_id
-                .as_deref()
-                .filter(|pid| self.profile_mgr.get(pid).is_some())
-        };
         let scoped_env = self.profile_mgr.scoped_env(resolved_profile);
 
         match self
@@ -1011,17 +1010,26 @@ impl AqroApp {
                 let sid = sess.id.clone();
                 let is_fb = sess.is_fallback_shell;
                 let fb_reason = sess.fallback_reason.clone();
+                let now_ts = chrono::Utc::now().timestamp();
                 self.ws_mgr.mark_pane_live(&pane.id, sid);
-                if strategy == WakeStrategy::Shell {
-                    for ws in &mut self.ws_mgr.workspaces {
-                        if let Some(p) = ws.panes.get_mut(&pane.id) {
-                            p.agent = AgentType::Custom;
-                            p.title = AgentType::Custom.short_badge().to_string();
-                            p.profile_id = None;
-                            p.profile_alias = None;
-                            p.args = Vec::new();
-                            break;
+                for ws in &mut self.ws_mgr.workspaces {
+                    if let Some(p) = ws.panes.get_mut(&pane.id) {
+                        p.last_active_at = Some(now_ts);
+                        match strategy {
+                            WakeStrategy::Shell => {
+                                p.agent = AgentType::Custom;
+                                p.title = AgentType::Custom.short_badge().to_string();
+                                p.profile_id = None;
+                                p.profile_alias = None;
+                                p.args = Vec::new();
+                                p.native = None;
+                            }
+                            WakeStrategy::Fresh => {
+                                p.native = if is_fb { None } else { fresh_native };
+                            }
+                            WakeStrategy::Resume => {}
                         }
+                        break;
                     }
                 }
                 self.audit_logger.log(
@@ -1502,7 +1510,12 @@ impl AqroApp {
                 return None;
             }
         };
-        let launch_args = claude_launch_args_with_name(agent, &final_args, &planned_name);
+        let (launch_args, pre_assigned_native) = prepare_fresh_launch_args_and_native(
+            agent,
+            &final_args,
+            &planned_name,
+            resolved_profile.as_deref(),
+        );
 
         let scoped_env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
         match self.pty_mgr.spawn(agent, cwd, &launch_args, scoped_env, 100, 30) {
@@ -1538,6 +1551,8 @@ impl AqroApp {
                         p.base_branch = base_branch;
                         p.custom_title = Some(planned_name);
                         p.role_alias = Some(planned_handle);
+                        p.native = if is_fb { None } else { pre_assigned_native };
+                        p.last_active_at = Some(chrono::Utc::now().timestamp());
                     }
                 }
 
@@ -1888,8 +1903,12 @@ impl AqroApp {
                 .map(|s| s.to_string())
         };
         let env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
-        let restart_args =
-            claude_launch_args_with_name(pane.agent, &pane.args, pane_display_name(&pane));
+        let (restart_args, pre_assigned_native) = prepare_fresh_launch_args_and_native(
+            pane.agent,
+            &pane.args,
+            pane_display_name(&pane),
+            resolved_profile.as_deref(),
+        );
         match self
             .pty_mgr
             .spawn(pane.agent, &pane.cwd, &restart_args, env, 100, 30)
@@ -1900,6 +1919,8 @@ impl AqroApp {
                 if let Some(p) = self.ws_mgr.active_mut().panes.get_mut(pane_id) {
                     p.session_id = new_sess.id.clone();
                     p.lifecycle = PaneLifecycle::Live;
+                    p.native = if is_fb { None } else { pre_assigned_native };
+                    p.last_active_at = Some(chrono::Utc::now().timestamp());
                 }
                 self.audit_logger.log(
                     AuditEventKind::SessionSpawn,

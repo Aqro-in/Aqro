@@ -296,6 +296,8 @@ mod tests {
             role_alias: Some(handle.to_string()),
             custom_title: Some(name.to_string()),
             color_idx: Some(color_idx),
+            native: None,
+            last_active_at: None,
         }
     }
 

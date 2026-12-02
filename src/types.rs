@@ -577,6 +577,15 @@ pub enum PaneLifecycle {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeSessionRef {
+    pub id: String,
+    pub exact: bool,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    pub captured_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaneState {
     pub id: String,
@@ -607,6 +616,10 @@ pub struct PaneState {
     pub custom_title: Option<String>,
     #[serde(default)]
     pub color_idx: Option<u8>,
+    #[serde(default)]
+    pub native: Option<NativeSessionRef>,
+    #[serde(default)]
+    pub last_active_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

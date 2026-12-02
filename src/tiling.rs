@@ -321,6 +321,8 @@ impl WorkspaceManager {
             role_alias: Some(auto_handle),
             custom_title: Some(auto_name),
             color_idx: Some(assigned_color),
+            native: None,
+            last_active_at: None,
         };
 
         let new_leaf = LayoutNode::Pane {
