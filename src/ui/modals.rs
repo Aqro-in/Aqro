@@ -196,12 +196,11 @@ pub fn render_launcher_modal(
     }
 
     // Clear stale or mismatched profile IDs while preserving explicit System Default ("").
-    if state.agent == AgentType::Custom {
-        state.profile_id.clear();
-    } else if !state.profile_id.is_empty()
-        && !profiles
-            .iter()
-            .any(|pr| pr.id == state.profile_id && pr.agent == state.agent)
+    if state.agent == AgentType::Custom
+        || (!state.profile_id.is_empty()
+            && !profiles
+                .iter()
+                .any(|pr| pr.id == state.profile_id && pr.agent == state.agent))
     {
         state.profile_id.clear();
     }
@@ -4345,7 +4344,7 @@ pub fn render_handoff_modal(
                             state.source_label, state.source_cwd
                         );
                         if !state.note.trim().is_empty() {
-                            payload.push_str("\n");
+                            payload.push('\n');
                             payload.push_str(state.note.trim());
                             payload.push('\n');
                         }

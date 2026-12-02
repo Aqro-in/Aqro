@@ -249,8 +249,10 @@ impl AqroApp {
         );
         let mut git_ui = GitUiState::new();
         git_ui.scoped_cwd = initial_cwd.clone();
-        let mut launcher = LauncherState::default();
-        launcher.policy = default_policy;
+        let launcher = LauncherState {
+            policy: default_policy,
+            ..Default::default()
+        };
         let now = Instant::now();
 
         Self {

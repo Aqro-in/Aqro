@@ -1099,8 +1099,8 @@ fn highlight_diff_line(line: &str, sp: &SyntaxPalette) -> Vec<(Color32, String)>
         || line.starts_with("deleted file mode")
     {
         push_span(&mut out, sp.diff_header, line);
-    } else if line.starts_with("@@") {
-        if let Some(end_idx) = line[2..].find("@@") {
+    } else if let Some(after) = line.strip_prefix("@@") {
+        if let Some(end_idx) = after.find("@@") {
             let split = 2 + end_idx + 2;
             push_span(&mut out, sp.diff_hunk, &line[..split]);
             if split < line.len() {

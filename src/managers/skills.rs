@@ -20,7 +20,7 @@ use crate::types::{
 const MAX_REMOTE_SKILL_BYTES: usize = 512 * 1024;
 const MAX_HASHED_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 
-pub const SKILL_ECOSYSTEMS: [(&'static str, AgentType); 7] = [
+pub const SKILL_ECOSYSTEMS: [(&str, AgentType); 7] = [
     (".agents", AgentType::Agy),
     (".claude", AgentType::Claude),
     (".opencode", AgentType::OpenCode),
@@ -355,7 +355,7 @@ impl SkillLibrary {
                 }
             }
         }
-        skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        skills.sort_by_key(|a| a.name.to_lowercase());
 
         if let Ok(mut guard) = self.installed_cache.write() {
             *guard = Some(skills.clone());
@@ -790,7 +790,7 @@ impl SkillLibrary {
             })
             .collect();
 
-        records.sort_by(|a, b| a.slug.to_lowercase().cmp(&b.slug.to_lowercase()));
+        records.sort_by_key(|a| a.slug.to_lowercase());
         records
     }
 

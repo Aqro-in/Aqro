@@ -108,6 +108,7 @@ fn clear_readonly_recursive(path: &Path) {
             if let Ok(meta) = std::fs::symlink_metadata(&p) {
                 let mut perm = meta.permissions();
                 if perm.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)]
                     perm.set_readonly(false);
                     let _ = std::fs::set_permissions(&p, perm);
                 }

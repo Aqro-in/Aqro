@@ -220,7 +220,7 @@ pub fn render_tiling_grid(
     }
 
     // Floating Windows Layer (panic-safe clamping on arbitrarily small viewports)
-    for (fp, frect) in floating_panes.into_iter().zip(floating_rects.into_iter()) {
+    for (fp, frect) in floating_panes.into_iter().zip(floating_rects) {
         let is_active = ws.active_pane_id.as_deref() == Some(&fp.id);
         if let Some(act) = render_floating_pane(
             ui,
@@ -556,6 +556,7 @@ fn render_header_policy_and_telemetry(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_dormant_pane_body(
     ui: &mut Ui,
     body_rect: Rect,
