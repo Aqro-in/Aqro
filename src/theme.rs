@@ -261,6 +261,30 @@ pub fn active_theme_preset() -> ThemePreset {
     }
 }
 
+pub const CREW_PALETTE_LEN: usize = 8;
+
+/// Distinct theme-calibrated agent identity colors (safe across dark and light presets).
+pub fn crew_palette_colors(p: &ThemePalette) -> [Color32; CREW_PALETTE_LEN] {
+    [
+        p.accent_primary,
+        p.status_done,
+        p.status_working,
+        p.status_needs_you,
+        p.ansi_bright[5],
+        p.ansi_bright[6],
+        p.ansi_bright[1],
+        p.accent_secondary,
+    ]
+}
+
+/// Resolves a pane's `color_idx` to a `Color32` in the active theme palette.
+#[allow(dead_code)]
+pub fn crew_color(idx: u8) -> Color32 {
+    let p = palette();
+    let colors = crew_palette_colors(&p);
+    colors[(idx as usize) % colors.len()]
+}
+
 pub fn palette() -> ThemePalette {
     match active_theme_preset() {
         ThemePreset::AqroReserve => PALETTE_AQRO_RESERVE,

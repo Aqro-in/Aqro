@@ -605,6 +605,8 @@ pub struct PaneState {
     pub role_alias: Option<String>,
     #[serde(default)]
     pub custom_title: Option<String>,
+    #[serde(default)]
+    pub color_idx: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

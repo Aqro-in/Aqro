@@ -261,6 +261,7 @@ mod tests {
             base_branch: Some("main".to_string()),
             role_alias: Some("@architect".to_string()),
             custom_title: Some("Primary".to_string()),
+            color_idx: Some(0),
         }
     }
 
@@ -375,5 +376,69 @@ mod tests {
         assert!(resolve_native_resume_args(AgentType::Agy, ".").is_empty());
         assert!(resolve_native_resume_args(AgentType::Hermes, ".").is_empty());
         assert!(resolve_native_resume_args(AgentType::Custom, ".").is_empty());
+    }
+
+    #[test]
+    fn legacy_session_state_json_without_color_idx_loads_cleanly() {
+        let tmp = TempDirGuard::new("legacy_json");
+        let store = SessionStore::with_dir(tmp.path().to_path_buf());
+        let legacy_json = r#"{
+  "version": 1,
+  "mode": "Code",
+  "active_workspace_id": "ws-1",
+  "workspaces": [
+    {
+      "id": "ws-1",
+      "name": "1: Main",
+      "layout": { "Pane": { "id": "node-1", "pane_id": "pane-1" } },
+      "panes": {
+        "pane-1": {
+          "id": "pane-1",
+          "agent": "claude",
+          "title": "CLAUDE",
+          "profile_id": null,
+          "profile_alias": null,
+          "worktree_branch": null,
+          "cwd": "C:\\repo",
+          "args": [],
+          "is_maximized": false,
+          "is_floating": false,
+          "floating_rect": { "x": 90.0, "y": 80.0, "width": 620.0, "height": 400.0 },
+          "z_index": 100,
+          "font_size": 13.0
+        }
+      },
+      "active_pane_id": "pane-1"
+    }
+  ],
+  "id_counter": 5,
+  "saved_at": 1700000000
+}"#;
+        fs::write(tmp.path().join("session_state.json"), legacy_json).unwrap();
+
+        let restored = store
+            .load_state()
+            .expect("legacy session_state.json without color_idx must load");
+        let p1 = &restored.workspaces[0].panes["pane-1"];
+        assert_eq!(p1.color_idx, None);
+        assert_eq!(p1.custom_title, None);
+        assert_eq!(p1.role_alias, None);
+
+        let mut wm = crate::tiling::WorkspaceManager::from_persisted(restored);
+        let p2 = wm.insert_pane_into_workspace(
+            None,
+            "s-2".into(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            "C:\\repo".into(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let pane2 = &wm.active().panes[&p2];
+        assert_eq!(pane2.custom_title.as_deref(), Some("Claude 1"));
+        assert_eq!(pane2.role_alias.as_deref(), Some("@claude-1"));
+        assert_eq!(pane2.color_idx, Some(1));
     }
 }
