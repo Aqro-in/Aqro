@@ -16,6 +16,9 @@ pub struct FleetAgentEntry {
     pub ws_name: String,
     pub pane_id: String,
     pub agent: AgentType,
+    pub custom_title: Option<String>,
+    pub role_alias: Option<String>,
+    pub color_idx: Option<u8>,
     pub profile_alias: Option<String>,
     pub worktree_branch: Option<String>,
     pub folder_name: String,
@@ -23,6 +26,15 @@ pub struct FleetAgentEntry {
     pub is_focused: bool,
     pub telemetry: SessionTelemetrySummary,
     pub collision_count: usize,
+}
+
+fn entry_display_name(entry: &FleetAgentEntry) -> &str {
+    entry
+        .custom_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| entry.agent.display_name())
 }
 
 #[inline]
@@ -105,6 +117,9 @@ pub fn collect_fleet_entries(
                 ws_name: ws.name.clone(),
                 pane_id: pane.id.clone(),
                 agent: pane.agent,
+                custom_title: pane.custom_title.clone(),
+                role_alias: pane.role_alias.clone(),
+                color_idx: pane.color_idx,
                 profile_alias: pane.profile_alias.clone(),
                 worktree_branch: pane.worktree_branch.clone(),
                 folder_name,
@@ -216,7 +231,7 @@ pub fn render_project_sidebar(
                                             .interact(Sense::click())
                                             .on_hover_text(format!(
                                                 "{} — {} ({})",
-                                                entry.agent.display_name(),
+                                                entry_display_name(entry),
                                                 entry.state.label(),
                                                 entry.folder_name
                                             ));
@@ -417,18 +432,26 @@ pub fn render_project_sidebar(
                                                                 ui.spacing_mut().item_spacing.x =
                                                                     5.0;
                                                                 ui_status_orb(ui, entry.state);
+                                                                if let Some(cidx) = entry.color_idx {
+                                                                    let (pill_rect, _) = ui.allocate_exact_size(
+                                                                        Vec2::new(4.0, 11.0),
+                                                                        Sense::hover(),
+                                                                    );
+                                                                    ui.painter().rect_filled(
+                                                                        pill_rect,
+                                                                        CornerRadius::same(2),
+                                                                        crate::theme::crew_color(cidx),
+                                                                    );
+                                                                }
+                                                                let display_name = entry_display_name(entry);
                                                                 let title = if let Some(ref al) =
                                                                     entry.profile_alias
                                                                 {
                                                                     format!(
-                                                                        "{} · {al}",
-                                                                        entry.agent.display_name()
+                                                                        "{display_name} · {al}"
                                                                     )
                                                                 } else {
-                                                                    entry
-                                                                        .agent
-                                                                        .display_name()
-                                                                        .to_string()
+                                                                    display_name.to_string()
                                                                 };
                                                                 ui.add(
                                                                     egui::Label::new(
@@ -480,10 +503,16 @@ pub fn render_project_sidebar(
                                                                 egui::Align::Center,
                                                             ),
                                                             |ui| {
+                                                                let handle_prefix = entry
+                                                                    .role_alias
+                                                                    .as_deref()
+                                                                    .and_then(crate::crew::identity::normalize_handle_display)
+                                                                    .map(|h| format!("{h} · "))
+                                                                    .unwrap_or_default();
                                                                 ui.add(
                                                                     egui::Label::new(
                                                                         RichText::new(format!(
-                                                                            "{} • {}",
+                                                                            "{handle_prefix}{} • {}",
                                                                             entry.ws_name,
                                                                             entry.folder_name
                                                                         ))

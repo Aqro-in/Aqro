@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use crate::crew::identity::{
+    claude_launch_args_with_name, pane_display_name, pane_display_with_handle,
+    resolve_spawn_identity,
+};
 use crate::managers::agents::{resolve_binary_path, AgentDetector};
 use crate::managers::audit::{AuditEventKind, AuditLogger};
 use crate::managers::git::{provision_git_worktree_from, GitEvent, GitRequest, GitWorker};
@@ -44,6 +48,7 @@ use crate::ui::modals::{
     HandoffAction, HandoffModalState, LauncherState, PaletteCommand, PaletteState,
     ProfilesModalState, SkillModalState, SpotlightAction, SpotlightContext,
 };
+use crate::ui::rename_popup::{render_rename_popup, RenameAction, RenamePopupState};
 use crate::ui::sidebar::{collect_fleet_entries, render_project_sidebar, SidebarAction};
 use crate::ui::terminal_view::{terminal_canvas_id, PaneUiState};
 use crate::ui::thread_view::{render_thread_view, ThreadAction, ThreadUiState};
@@ -65,6 +70,7 @@ pub struct PendingBrief {
 
 struct WorktreeJobResult {
     ws_id: String,
+    custom_name: Option<String>,
     agent: AgentType,
     profile_sel: ProfileSelection,
     base_cwd: String,
@@ -150,6 +156,7 @@ pub struct AqroApp {
     pub palette_ui: PaletteState,
     pub audit_modal: AuditLogModalState,
     pub handoff_modal: HandoffModalState,
+    pub rename_popup: RenamePopupState,
     pub template_preview: Option<TemplatePreviewState>,
     pub shortcuts_open: bool,
     pub quit_confirm_open: bool,
@@ -306,6 +313,7 @@ impl AqroApp {
             palette_ui: PaletteState::default(),
             audit_modal: AuditLogModalState::default(),
             handoff_modal: HandoffModalState::default(),
+            rename_popup: RenamePopupState::default(),
             template_preview: None,
             shortcuts_open: false,
             quit_confirm_open: false,
@@ -339,6 +347,7 @@ impl AqroApp {
             || self.palette_ui.open
             || self.audit_modal.open
             || self.handoff_modal.open
+            || self.rename_popup.open
             || self.template_preview.as_ref().is_some_and(|t| t.open)
             || self.shortcuts_open
             || self.quit_confirm_open
@@ -361,6 +370,7 @@ impl AqroApp {
         self.palette_ui.open = false;
         self.audit_modal.open = false;
         self.handoff_modal.open = false;
+        self.rename_popup.close();
         self.template_preview = None;
         self.shortcuts_open = false;
         self.git_ui.diff_modal = None;
@@ -861,6 +871,30 @@ impl AqroApp {
         self.git_worker.send(req);
     }
 
+    fn open_rename_for_pane(&mut self, pane_id: &str) {
+        if self.quit_confirm_open {
+            return;
+        }
+        let Some(pane) = self.find_pane_across_workspaces(pane_id) else {
+            self.show_toast("Pane not found for rename", true);
+            return;
+        };
+        self.close_non_quit_modals();
+        self.rename_popup.open_for_pane(&pane);
+    }
+
+    fn apply_pane_rename(&mut self, pane_id: &str, name: String, handle: String, color_idx: u8) {
+        for ws in &mut self.ws_mgr.workspaces {
+            if let Some(pane) = ws.panes.get_mut(pane_id) {
+                pane.custom_title = Some(name);
+                pane.role_alias = Some(handle);
+                pane.color_idx = Some(color_idx);
+                self.session_dirty = true;
+                return;
+            }
+        }
+    }
+
     fn open_handoff_for_pane(&mut self, pane_id: &str) {
         if self.quit_confirm_open {
             return;
@@ -902,12 +936,7 @@ impl AqroApp {
             String::new()
         };
 
-        let source_label = pane
-            .custom_title
-            .as_deref()
-            .or(pane.role_alias.as_deref())
-            .unwrap_or_else(|| pane.agent.display_name())
-            .to_string();
+        let source_label = pane_display_with_handle(&pane);
 
         self.close_non_quit_modals();
         self.handoff_modal = HandoffModalState {
@@ -958,7 +987,9 @@ impl AqroApp {
                 } else {
                     pane.args.clone()
                 };
-                (pane.agent, args)
+                let launch_args =
+                    claude_launch_args_with_name(pane.agent, &args, pane_display_name(&pane));
+                (pane.agent, launch_args)
             }
             WakeStrategy::Shell => (AgentType::Custom, Vec::new()),
         };
@@ -1294,6 +1325,9 @@ impl AqroApp {
             }
         });
         self.drag_state = DragSnapState::default();
+        if self.rename_popup.open && self.rename_popup.pane_id == pane_id {
+            self.rename_popup.close();
+        }
         self.pane_ui.remove(pane_id);
         self.pending_briefs.retain(|pb| pb.pane_id != pane_id);
         self.task_mgr.clear_links_for_pane(pane_id);
@@ -1318,6 +1352,9 @@ impl AqroApp {
                 }
             });
             for pid in &pane_ids {
+                if self.rename_popup.open && self.rename_popup.pane_id == *pid {
+                    self.rename_popup.close();
+                }
                 self.pane_ui.remove(pid);
                 self.session_store.remove_pane_snapshot(pid);
             }
@@ -1389,6 +1426,7 @@ impl AqroApp {
             split_dir,
             default_policy,
             None,
+            None,
             false,
         )
         .map(|(pane_id, sid, _)| (pane_id, sid))
@@ -1407,6 +1445,7 @@ impl AqroApp {
         split_dir: SplitDirection,
         policy: ExecutionPolicy,
         base_branch: Option<String>,
+        custom_name: Option<String>,
         preserve_existing_toast: bool,
     ) -> Option<(String, String, bool)> {
         let resolved_ws_id = target_ws_id.unwrap_or(&self.ws_mgr.active_workspace_id);
@@ -1452,8 +1491,21 @@ impl AqroApp {
         }
         final_args.extend(args);
 
+        let (planned_name, planned_handle) = match resolve_spawn_identity(
+            &self.ws_mgr.workspaces,
+            agent,
+            custom_name.as_deref(),
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.show_toast(e.to_string(), true);
+                return None;
+            }
+        };
+        let launch_args = claude_launch_args_with_name(agent, &final_args, &planned_name);
+
         let scoped_env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
-        match self.pty_mgr.spawn(agent, cwd, &final_args, scoped_env, 100, 30) {
+        match self.pty_mgr.spawn(agent, cwd, &launch_args, scoped_env, 100, 30) {
             Ok(sess) => {
                 let title = match &profile_alias {
                     Some(al) => format!("{} [{al}]", agent.short_badge()),
@@ -1484,6 +1536,8 @@ impl AqroApp {
                         p.worktree_branch = worktree_branch.clone();
                         p.policy = policy;
                         p.base_branch = base_branch;
+                        p.custom_title = Some(planned_name);
+                        p.role_alias = Some(planned_handle);
                     }
                 }
 
@@ -1678,6 +1732,7 @@ impl AqroApp {
                         provision_git_worktree_from(&cwd_c, &slug_c, base_br_c.as_deref());
                     let _ = tx.send(WorktreeJobResult {
                         ws_id,
+                        custom_name: None,
                         agent,
                         profile_sel: ProfileSelection::AutoDefault,
                         base_cwd: cwd_c,
@@ -1724,6 +1779,7 @@ impl AqroApp {
             SplitDirection::Horizontal,
             policy,
             base_branch,
+            None,
             preserve_existing_toast,
         ) {
             let wt_record = if wt_branch.is_some()
@@ -1805,6 +1861,7 @@ impl AqroApp {
             dir,
             policy,
             base_branch,
+            None,
             false,
         );
     }
@@ -1831,9 +1888,11 @@ impl AqroApp {
                 .map(|s| s.to_string())
         };
         let env = self.profile_mgr.scoped_env(resolved_profile.as_deref());
+        let restart_args =
+            claude_launch_args_with_name(pane.agent, &pane.args, pane_display_name(&pane));
         match self
             .pty_mgr
-            .spawn(pane.agent, &pane.cwd, &pane.args, env, 100, 30)
+            .spawn(pane.agent, &pane.cwd, &restart_args, env, 100, 30)
         {
             Ok(new_sess) => {
                 let is_fb = new_sess.is_fallback_shell;
@@ -1900,6 +1959,7 @@ impl AqroApp {
         }
         self.close_non_quit_modals();
         self.agent_detector.refresh_async();
+        self.launcher.name.clear();
         self.launcher.cwd = self.active_cwd();
         self.launcher.policy = self.task_mgr.settings.default_policy;
         self.launcher.profile_id = if self.launcher.agent == AgentType::Custom {
@@ -2025,6 +2085,7 @@ impl AqroApp {
                 Vec::new(),
                 SplitDirection::Horizontal,
                 policy,
+                None,
                 None,
                 false,
             );
@@ -2567,6 +2628,7 @@ impl AqroApp {
                     job.split_dir,
                     job.policy,
                     job.base_branch,
+                    job.custom_name,
                     worktree_skipped,
                 ) {
                     if let Some(brief_text) = job.pending_brief_text {
@@ -3244,6 +3306,7 @@ impl AqroApp {
                     GridAction::WakePane { pane_id, strategy } => {
                         self.wake_pane(ctx, &pane_id, strategy, true);
                     }
+                    GridAction::OpenRename(pid) => self.open_rename_for_pane(&pid),
                     GridAction::OpenHandoff(pid) => self.open_handoff_for_pane(&pid),
                     GridAction::OpenUrl(uri) => {
                         if let Err(e) = open_safe_external_url(&uri) {
@@ -3452,6 +3515,8 @@ impl AqroApp {
             {
                 if self.quit_confirm_open {
                     self.quit_confirm_open = false;
+                } else if self.rename_popup.open {
+                    self.rename_popup.close();
                 } else if self.palette_ui.open {
                     self.palette_ui.open = false;
                 } else if self.audit_modal.open {
@@ -3704,6 +3769,7 @@ impl AqroApp {
                             provision_git_worktree_from(&base_cwd, &slug, base_br_c.as_deref());
                         let _ = tx.send(WorktreeJobResult {
                             ws_id,
+                            custom_name: req.name.clone(),
                             agent: req.agent,
                             profile_sel,
                             base_cwd,
@@ -3734,6 +3800,7 @@ impl AqroApp {
                     req.split_dir,
                     req.policy,
                     req.base_branch,
+                    req.name,
                     false,
                 );
             }
@@ -3766,6 +3833,7 @@ impl AqroApp {
                 Vec::new(),
                 SplitDirection::Horizontal,
                 def_policy,
+                None,
                 None,
                 false,
             );
@@ -3927,7 +3995,7 @@ impl AqroApp {
                             AuditEventKind::PromptDispatch,
                         ) {
                             self.show_toast(
-                                format!("Sent handoff to {}", pane.agent.display_name()),
+                                format!("Sent handoff to {}", pane_display_name(&pane)),
                                 false,
                             );
                         }
@@ -3972,6 +4040,7 @@ impl AqroApp {
                             let outcome = provision_git_worktree_from(&base_cwd, &slug, None);
                             let _ = tx.send(WorktreeJobResult {
                                 ws_id,
+                                custom_name: None,
                                 agent,
                                 profile_sel: ProfileSelection::AutoDefault,
                                 base_cwd,
@@ -4002,6 +4071,7 @@ impl AqroApp {
                         SplitDirection::Horizontal,
                         policy,
                         None,
+                        None,
                         false,
                     ) {
                         if agent == AgentType::Custom || is_fb {
@@ -4022,6 +4092,16 @@ impl AqroApp {
         }
 
         render_audit_log_modal(ctx, &mut self.audit_modal, &self.audit_logger);
+
+        if let RenameAction::Save {
+            pane_id,
+            name,
+            handle,
+            color_idx,
+        } = render_rename_popup(ctx, &mut self.rename_popup, &self.ws_mgr.workspaces)
+        {
+            self.apply_pane_rename(&pane_id, name, handle, color_idx);
+        }
 
         let urgent_pane_ids: Vec<String> = fleet_entries
             .iter()
@@ -4297,6 +4377,261 @@ mod app_security_tests {
         let prod_app = AqroApp::init_with_home(ctx, dir.clone(), true);
         assert!(prod_app.uses_os_keyring());
         drop(prod_app);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<(String, egui::Rect)>) {
+        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(ts) => {
+                    out.push((ts.galley.text().to_string(), ts.visual_bounding_rect()));
+                }
+                egui::epaint::Shape::Vec(items) => {
+                    for s in items {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in shapes {
+            walk(&cs.shape, out);
+        }
+    }
+
+    #[test]
+    fn step_1_2_rename_flow_visibility_and_persistence() {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_step12_ui_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ctx = Context::default();
+        let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), dir.clone());
+        let step = |app: &mut AqroApp, ctx: &Context, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            raw.focused = true;
+            let out = ctx.run(raw, |ctx| {
+                app.render_ui_frame(ctx);
+            });
+            let mut texts = Vec::new();
+            collect_shape_texts(&out.shapes, &mut texts);
+            texts
+        };
+
+        // Launcher Name field renders and produces LaunchRequest with validated name
+        app.open_launcher();
+        app.launcher.agent = AgentType::Claude;
+        app.launcher.name = "Architect".to_string();
+        let launcher_texts = step(&mut app, &ctx, vec![]);
+        assert!(
+            launcher_texts.iter().any(|(t, _)| t.contains("Name (Optional)")),
+            "Launcher must display Name field"
+        );
+        app.launcher.open = false;
+
+        // Add two panes (Claude 1 and AGY 1) and link p1 to a Board task
+        let p1 = app.ws_mgr.insert_pane_into_workspace(
+            None,
+            "sess-1".into(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            ".".into(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let p2 = app.ws_mgr.insert_pane_into_workspace(
+            None,
+            "sess-2".into(),
+            AgentType::Agy,
+            "AGY".into(),
+            None,
+            None,
+            ".".into(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let ws_id = app.ws_mgr.active_workspace_id.clone();
+        let task = app
+            .task_mgr
+            .add_task("Implement F1", "Build rename flow", AgentType::Claude, false);
+        app.task_mgr
+            .attach_dispatch(&task.id, ws_id, p1.clone(), None);
+
+        // Initial frame shows auto-name "Claude 1" in pane header and sidebar fleet
+        let initial_texts = step(&mut app, &ctx, vec![]);
+        let title_rect = initial_texts
+            .iter()
+            .find(|(t, r)| t == "Claude 1" && r.left() > 240.0)
+            .map(|(_, r)| *r)
+            .expect("Claude 1 title in pane header");
+        assert!(
+            initial_texts.iter().any(|(t, r)| t == "Claude 1" && r.left() < 240.0),
+            "Claude 1 must appear in sidebar fleet list"
+        );
+
+        // Double-click pane header title -> opens Rename popup
+        let pos = title_rect.center();
+        let _ = step(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(app.rename_popup.open, "Double-clicking pane header title must open rename popup");
+        assert_eq!(app.rename_popup.pane_id, p1);
+
+        // Esc cancels without changing name
+        let _ = step(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!app.rename_popup.open);
+        assert_eq!(app.ws_mgr.active().panes[&p1].custom_title.as_deref(), Some("Claude 1"));
+
+        // Reopen via OpenRename action, rename to "Builder" + color_idx=3, press Enter -> saves
+        app.open_rename_for_pane(&p1);
+        let _ = step(&mut app, &ctx, vec![]);
+        let _ = step(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+                },
+                egui::Event::Key {
+                    key: Key::Backspace,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Text("Builder".into()),
+            ],
+        );
+        app.rename_popup.color_idx = 3;
+        let _ = step(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!app.rename_popup.open);
+        assert!(app.session_dirty);
+        let renamed = &app.ws_mgr.active().panes[&p1];
+        assert_eq!(renamed.custom_title.as_deref(), Some("Builder"));
+        assert_eq!(renamed.role_alias.as_deref(), Some("@builder"));
+        assert_eq!(renamed.color_idx, Some(3));
+
+        // 1 & 2: Code mode shows "Builder" and "@builder" in pane header and sidebar fleet list
+        let code_texts = step(&mut app, &ctx, vec![]);
+        assert!(code_texts.iter().any(|(t, r)| t == "Builder" && r.left() > 240.0));
+        assert!(code_texts.iter().any(|(t, r)| t == "@builder" && r.left() > 240.0));
+        assert!(code_texts.iter().any(|(t, r)| t == "Builder" && r.left() < 240.0));
+
+        // 3: Omni-Spotlight @panes shows "Builder (@builder)"
+        app.open_command_palette();
+        app.palette_ui.query = "@".to_string();
+        let _ = step(&mut app, &ctx, vec![]);
+        let spot_texts = step(&mut app, &ctx, vec![]);
+        assert!(
+            spot_texts
+                .iter()
+                .any(|(t, _)| t.contains("Pane: Builder (@builder)")),
+            "Omni-Spotlight @panes must show renamed pane; got {:?}",
+            spot_texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+        );
+        app.palette_ui.open = false;
+
+        // 4: Handoff modal shows "Builder (@builder)" as source and target
+        app.open_handoff_for_pane(&p2);
+        app.handoff_modal.target_pane_id = Some(p1.clone());
+        let _ = step(&mut app, &ctx, vec![]);
+        let handoff_texts = step(&mut app, &ctx, vec![]);
+        assert!(
+            handoff_texts
+                .iter()
+                .any(|(t, _)| t.contains("Builder (@builder)")),
+            "Handoff modal must show renamed pane; got {:?}",
+            handoff_texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+        );
+        app.handoff_modal.open = false;
+
+        // 5: Board task card shows "Builder (@builder)"
+        app.mode = WorkspaceMode::Board;
+        let _ = step(&mut app, &ctx, vec![]);
+        let board_texts = step(&mut app, &ctx, vec![]);
+        assert!(
+            board_texts
+                .iter()
+                .any(|(t, _)| t.contains("Builder (@builder)")),
+            "Board task card must show linked pane name; got {:?}",
+            board_texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+        );
+
+        // Persist and reload into a fresh AqroApp -> name, handle, color_idx survive
+        app.persist_session_state(false);
+        drop(app);
+
+        let ctx2 = Context::default();
+        let reloaded = AqroApp::new_with_ctx_and_home(ctx2, dir.clone());
+        let restored_p1 = &reloaded.ws_mgr.active().panes[&p1];
+        assert_eq!(restored_p1.custom_title.as_deref(), Some("Builder"));
+        assert_eq!(restored_p1.role_alias.as_deref(), Some("@builder"));
+        assert_eq!(restored_p1.color_idx, Some(3));
+        drop(reloaded);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

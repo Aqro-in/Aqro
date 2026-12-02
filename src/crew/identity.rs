@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::theme::CREW_PALETTE_LEN;
-use crate::types::{AgentType, Workspace};
+use crate::types::{AgentType, PaneState, Workspace};
 
 /// Maximum character length for an agent's display name (S26).
 pub const MAX_NAME_LEN: usize = 32;
@@ -255,6 +255,103 @@ pub fn auto_identity_for_agent(
 pub fn auto_identity_for_workspaces(agent: AgentType, workspaces: &[Workspace]) -> (String, String) {
     let (names, handles) = collect_workspace_identities(workspaces, None);
     auto_identity_for_agent(agent, &names, &handles)
+}
+
+/// Resolves an optional user-provided display name into a `(display_name, unique_handle)` pair,
+/// falling back to `auto_identity_for_workspaces` when `custom_name` is `None` or blank.
+pub fn resolve_spawn_identity(
+    workspaces: &[Workspace],
+    agent: AgentType,
+    custom_name: Option<&str>,
+) -> Result<(String, String), IdentityError> {
+    match custom_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let name = validate_name(raw)?;
+            let (_, existing_handles) = collect_workspace_identities(workspaces, None);
+            let handle = ensure_unique(&handle_from_name(&name), &existing_handles);
+            Ok((name, handle))
+        }
+        None => Ok(auto_identity_for_workspaces(agent, workspaces)),
+    }
+}
+
+/// Validates and prepares a pane rename `(display_name, unique_handle)` across all workspaces.
+pub fn validate_and_prepare_rename(
+    workspaces: &[Workspace],
+    pane_id: &str,
+    raw_name: &str,
+    raw_handle: &str,
+    handle_edited: bool,
+) -> Result<(String, String), String> {
+    let name = validate_name(raw_name).map_err(|e| e.to_string())?;
+    let (_, other_handles) = collect_workspace_identities(workspaces, Some(pane_id));
+    if handle_edited {
+        let handle = validate_handle(raw_handle).map_err(|e| e.to_string())?;
+        if other_handles.contains(&handle.to_ascii_lowercase()) {
+            return Err(format!("Handle '{handle}' is already used by another pane"));
+        }
+        Ok((name, handle))
+    } else {
+        let base = handle_from_name(&name);
+        let handle = ensure_unique(&base, &other_handles);
+        Ok((name, handle))
+    }
+}
+
+/// Normalizes a stored `role_alias` for display with a single leading `@`.
+pub fn normalize_handle_display(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.starts_with('@') {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("@{trimmed}"))
+    }
+}
+
+/// Returns a pane's human display name, falling back to its agent display name.
+pub fn pane_display_name(pane: &PaneState) -> &str {
+    pane.custom_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| pane.agent.display_name())
+}
+
+/// Returns `"Display Name (@handle)"` when a handle is present, or `"Display Name"` otherwise.
+pub fn pane_display_with_handle(pane: &PaneState) -> String {
+    let name = pane_display_name(pane);
+    match pane
+        .role_alias
+        .as_deref()
+        .and_then(normalize_handle_display)
+    {
+        Some(handle) if handle != name => format!("{name} ({handle})"),
+        _ => name.to_string(),
+    }
+}
+
+/// Returns `true` if CLI args already contain `-n`, `--name`, or `--name=...`.
+pub fn claude_has_name_flag(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "-n" || a == "--name" || a.starts_with("--name=") || a.starts_with("-n=")
+    })
+}
+
+/// Appends `--name <display_name>` for fresh Claude launches when user args don't already pass `-n`/`--name`.
+pub fn claude_launch_args_with_name(
+    agent: AgentType,
+    base_args: &[String],
+    display_name: &str,
+) -> Vec<String> {
+    let mut out = base_args.to_vec();
+    let trimmed = display_name.trim();
+    if agent == AgentType::Claude && !trimmed.is_empty() && !claude_has_name_flag(base_args) {
+        out.push("--name".to_string());
+        out.push(trimmed.to_string());
+    }
+    out
 }
 
 /// Assigns the next round-robin `color_idx` from the theme crew palette and advances `cursor`.
@@ -652,5 +749,80 @@ mod tests {
             active_pane_id: None,
         }];
         assert_eq!(resume_color_cursor(&ws), 2);
+    }
+
+    #[test]
+    fn claude_fresh_launch_injects_name_unless_already_present() {
+        let base = vec!["--model".to_string(), "sonnet".to_string()];
+        assert_eq!(
+            claude_launch_args_with_name(AgentType::Claude, &base, "Builder"),
+            vec!["--model", "sonnet", "--name", "Builder"]
+        );
+
+        let with_short = vec!["-n".to_string(), "Custom".to_string()];
+        assert_eq!(
+            claude_launch_args_with_name(AgentType::Claude, &with_short, "Builder"),
+            vec!["-n", "Custom"]
+        );
+
+        let with_long = vec!["--name".to_string(), "Custom".to_string()];
+        assert_eq!(
+            claude_launch_args_with_name(AgentType::Claude, &with_long, "Builder"),
+            vec!["--name", "Custom"]
+        );
+
+        let with_eq = vec!["--name=Custom".to_string()];
+        assert_eq!(
+            claude_launch_args_with_name(AgentType::Claude, &with_eq, "Builder"),
+            vec!["--name=Custom"]
+        );
+
+        assert_eq!(
+            claude_launch_args_with_name(AgentType::Agy, &base, "Builder"),
+            vec!["--model", "sonnet"]
+        );
+    }
+
+    #[test]
+    fn validate_and_prepare_rename_enforces_s26_and_uniqueness() {
+        let mut panes = HashMap::new();
+        panes.insert(
+            "p1".to_string(),
+            test_pane("p1", AgentType::Claude, Some("Builder"), Some("@builder"), Some(0)),
+        );
+        panes.insert(
+            "p2".to_string(),
+            test_pane("p2", AgentType::Agy, Some("AGY 1"), Some("@agy-1"), Some(1)),
+        );
+        let workspaces = vec![Workspace {
+            id: "ws-1".to_string(),
+            name: "1: Main".to_string(),
+            layout: None,
+            panes,
+            active_pane_id: None,
+        }];
+
+        // Auto-follow disambiguates when another pane already owns @builder
+        let ok_auto = validate_and_prepare_rename(&workspaces, "p2", "Builder", "@builder", false)
+            .expect("auto-follow rename should disambiguate handle");
+        assert_eq!(ok_auto, ("Builder".to_string(), "@builder-2".to_string()));
+
+        // Manually claiming an already-taken handle is rejected
+        let dup_err = validate_and_prepare_rename(&workspaces, "p2", "Reviewer", "@builder", true)
+            .expect_err("duplicate manual handle must fail");
+        assert!(dup_err.contains("already used"));
+
+        // Reserved handles are rejected (S26)
+        for reserved in RESERVED_HANDLES {
+            assert!(
+                validate_and_prepare_rename(&workspaces, "p2", "Reviewer", reserved, true).is_err(),
+                "reserved handle {reserved} must be refused"
+            );
+        }
+
+        // Keeping own handle succeeds
+        let own_ok = validate_and_prepare_rename(&workspaces, "p1", "Builder Pro", "@builder", true)
+            .expect("pane keeping its own handle should succeed");
+        assert_eq!(own_ok, ("Builder Pro".to_string(), "@builder".to_string()));
     }
 }
