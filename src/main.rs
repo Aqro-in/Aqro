@@ -3,6 +3,7 @@
 #![allow(float_literal_f32_fallback)]
 
 mod app;
+mod crew;
 mod managers;
 mod theme;
 mod tiling;

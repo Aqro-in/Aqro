@@ -5,10 +5,15 @@ edition = "2021"
 authors = ["Aqro Team"]
 description = "Aqro: Pure Rust GPU-accelerated multi-agent CLI terminal orchestrator"
 license = "MIT"
+default-run = "Aqro"
 
 [[bin]]
 name = "Aqro"
 path = "src/main.rs"
+
+[[bin]]
+name = "aqro-bridge"
+path = "src/bin/aqro-bridge.rs"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
@@ -29,6 +34,9 @@ similar = "2.6"
 nucleo-matcher = "0.3"
 sha2 = "0.10"
 keyring = { version = "3.6", features = ["windows-native"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+interprocess = "2"
+getrandom = "0.2"
 
 [profile.release]
 opt-level = 3

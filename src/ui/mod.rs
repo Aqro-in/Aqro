@@ -1,4 +1,5 @@
 pub mod board_view;
+pub mod crew_dock;
 pub mod diff_viewer;
 pub mod drawers;
 pub mod header;
@@ -6,6 +7,8 @@ pub mod icons;
 pub mod keyboard_encoder;
 pub mod link_detector;
 pub mod modals;
+pub mod rename_popup;
+pub mod resume_dialog;
 pub mod sidebar;
 pub mod syntax;
 pub mod terminal_view;
