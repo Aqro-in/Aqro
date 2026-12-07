@@ -107,14 +107,10 @@ fn parse_tool_banner(line: &str) -> Option<(String, String)> {
         Some(rest) => rest.trim_start(),
         None => {
             // Unbulleted `Tool: Read(src/app.rs)`
-            if let Some(rest) = trimmed
+            trimmed
                 .strip_prefix("Tool:")
-                .or_else(|| trimmed.strip_prefix("tool:"))
-            {
-                rest.trim_start()
-            } else {
-                return None;
-            }
+                .or_else(|| trimmed.strip_prefix("tool:"))?
+                .trim_start()
         }
     };
 

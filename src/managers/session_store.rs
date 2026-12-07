@@ -261,6 +261,18 @@ mod tests {
             base_branch: Some("main".to_string()),
             role_alias: Some("@architect".to_string()),
             custom_title: Some("Primary".to_string()),
+            color_idx: Some(0),
+            native: if agent == AgentType::Claude {
+                Some(crate::types::NativeSessionRef {
+                    id: "11111111-1111-4111-8111-111111111111".to_string(),
+                    exact: true,
+                    profile_id: Some("prof-1".to_string()),
+                    captured_at: 1_700_000_000,
+                })
+            } else {
+                None
+            },
+            last_active_at: Some(1_700_000_050),
         }
     }
 
@@ -331,6 +343,12 @@ mod tests {
         assert_eq!(p1.role_alias.as_deref(), Some("@architect"));
         assert_eq!(p1.custom_title.as_deref(), Some("Primary"));
         assert_eq!(p1.base_branch.as_deref(), Some("main"));
+        assert_eq!(
+            p1.native.as_ref().map(|n| n.id.as_str()),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+        assert_eq!(p1.native.as_ref().map(|n| n.exact), Some(true));
+        assert_eq!(p1.last_active_at, Some(1_700_000_050));
     }
 
     #[test]
@@ -355,6 +373,7 @@ mod tests {
 
     #[test]
     fn native_resume_args_match_all_agents() {
+        // Legacy fallback resolver still produces expected args for every agent.
         assert_eq!(
             resolve_native_resume_args(AgentType::Claude, "."),
             vec!["--continue"]
@@ -375,5 +394,177 @@ mod tests {
         assert!(resolve_native_resume_args(AgentType::Agy, ".").is_empty());
         assert!(resolve_native_resume_args(AgentType::Hermes, ".").is_empty());
         assert!(resolve_native_resume_args(AgentType::Custom, ".").is_empty());
+
+        // Exact resolver overrides Claude when pane.native is present; others still fall back.
+        let mut claude_pane = sample_pane("p-claude", AgentType::Claude);
+        claude_pane.args = vec!["--model".to_string(), "sonnet".to_string()];
+        assert_eq!(
+            crate::crew::native_session::resolve_wake_resume_args(&claude_pane),
+            vec![
+                "--resume",
+                "11111111-1111-4111-8111-111111111111",
+                "--model",
+                "sonnet"
+            ]
+        );
+        claude_pane.native = None;
+        assert_eq!(
+            crate::crew::native_session::resolve_wake_resume_args(&claude_pane),
+            vec!["--continue", "--model", "sonnet"]
+        );
+
+        let mut codex_pane = sample_pane("p-codex", AgentType::Codex);
+        codex_pane.args.clear();
+        assert_eq!(
+            crate::crew::native_session::resolve_wake_resume_args(&codex_pane),
+            vec!["resume", "--last"]
+        );
+        let mut gemini_pane = sample_pane("p-gemini", AgentType::Gemini);
+        gemini_pane.args.clear();
+        assert_eq!(
+            crate::crew::native_session::resolve_wake_resume_args(&gemini_pane),
+            vec!["--resume"]
+        );
+        let mut opencode_pane = sample_pane("p-oc", AgentType::OpenCode);
+        opencode_pane.args.clear();
+        assert!(crate::crew::native_session::resolve_wake_resume_args(&opencode_pane).is_empty());
+        let mut aider_pane = sample_pane("p-aider", AgentType::Aider);
+        aider_pane.args.clear();
+        assert_eq!(
+            crate::crew::native_session::resolve_wake_resume_args(&aider_pane),
+            vec!["--restore-chat-history"]
+        );
+        let mut agy_pane = sample_pane("p-agy", AgentType::Agy);
+        agy_pane.args.clear();
+        assert!(crate::crew::native_session::resolve_wake_resume_args(&agy_pane).is_empty());
+        let mut hermes_pane = sample_pane("p-hermes", AgentType::Hermes);
+        hermes_pane.args.clear();
+        assert!(crate::crew::native_session::resolve_wake_resume_args(&hermes_pane).is_empty());
+        let mut custom_pane = sample_pane("p-custom", AgentType::Custom);
+        custom_pane.args.clear();
+        assert!(crate::crew::native_session::resolve_wake_resume_args(&custom_pane).is_empty());
+    }
+
+    #[test]
+    fn legacy_session_state_json_without_native_or_last_active_loads_cleanly() {
+        let tmp = TempDirGuard::new("legacy_pre_f2");
+        let store = SessionStore::with_dir(tmp.path().to_path_buf());
+        let fixture_json = r#"{
+  "version": 1,
+  "mode": "Code",
+  "active_workspace_id": "ws-1",
+  "workspaces": [
+    {
+      "id": "ws-1",
+      "name": "1: Main",
+      "layout": { "Pane": { "id": "node-1", "pane_id": "pane-1" } },
+      "panes": {
+        "pane-1": {
+          "id": "pane-1",
+          "agent": "claude",
+          "title": "CLAUDE",
+          "profile_id": "prof-work",
+          "profile_alias": "work",
+          "worktree_branch": null,
+          "cwd": "C:\\repo",
+          "args": ["--model", "sonnet"],
+          "is_maximized": false,
+          "is_floating": false,
+          "floating_rect": { "x": 90.0, "y": 80.0, "width": 620.0, "height": 400.0 },
+          "z_index": 100,
+          "font_size": 13.0,
+          "lifecycle": { "Dormant": { "last_exit": 0, "snapshot_lines": [] } },
+          "policy": "Guarded",
+          "base_branch": "main",
+          "role_alias": "@builder",
+          "custom_title": "Builder",
+          "color_idx": 2
+        }
+      },
+      "active_pane_id": "pane-1"
+    }
+  ],
+  "id_counter": 9,
+  "saved_at": 1700000100
+}"#;
+        fs::write(tmp.path().join("session_state.json"), fixture_json).unwrap();
+
+        let restored = store
+            .load_state()
+            .expect("old-format session_state.json without native/last_active_at must load");
+        let p1 = &restored.workspaces[0].panes["pane-1"];
+        assert_eq!(p1.custom_title.as_deref(), Some("Builder"));
+        assert_eq!(p1.role_alias.as_deref(), Some("@builder"));
+        assert_eq!(p1.color_idx, Some(2));
+        assert_eq!(p1.native, None);
+        assert_eq!(p1.last_active_at, None);
+        assert_eq!(
+            crate::crew::native_session::resolve_wake_resume_args(p1),
+            vec!["--continue", "--model", "sonnet"]
+        );
+    }
+
+    #[test]
+    fn legacy_session_state_json_without_color_idx_loads_cleanly() {
+        let tmp = TempDirGuard::new("legacy_json");
+        let store = SessionStore::with_dir(tmp.path().to_path_buf());
+        let legacy_json = r#"{
+  "version": 1,
+  "mode": "Code",
+  "active_workspace_id": "ws-1",
+  "workspaces": [
+    {
+      "id": "ws-1",
+      "name": "1: Main",
+      "layout": { "Pane": { "id": "node-1", "pane_id": "pane-1" } },
+      "panes": {
+        "pane-1": {
+          "id": "pane-1",
+          "agent": "claude",
+          "title": "CLAUDE",
+          "profile_id": null,
+          "profile_alias": null,
+          "worktree_branch": null,
+          "cwd": "C:\\repo",
+          "args": [],
+          "is_maximized": false,
+          "is_floating": false,
+          "floating_rect": { "x": 90.0, "y": 80.0, "width": 620.0, "height": 400.0 },
+          "z_index": 100,
+          "font_size": 13.0
+        }
+      },
+      "active_pane_id": "pane-1"
+    }
+  ],
+  "id_counter": 5,
+  "saved_at": 1700000000
+}"#;
+        fs::write(tmp.path().join("session_state.json"), legacy_json).unwrap();
+
+        let restored = store
+            .load_state()
+            .expect("legacy session_state.json without color_idx must load");
+        let p1 = &restored.workspaces[0].panes["pane-1"];
+        assert_eq!(p1.color_idx, None);
+        assert_eq!(p1.custom_title, None);
+        assert_eq!(p1.role_alias, None);
+
+        let mut wm = crate::tiling::WorkspaceManager::from_persisted(restored);
+        let p2 = wm.insert_pane_into_workspace(
+            None,
+            "s-2".into(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            "C:\\repo".into(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let pane2 = &wm.active().panes[&p2];
+        assert_eq!(pane2.custom_title.as_deref(), Some("Claude 1"));
+        assert_eq!(pane2.role_alias.as_deref(), Some("@claude-1"));
+        assert_eq!(pane2.color_idx, Some(1));
     }
 }

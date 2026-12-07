@@ -137,6 +137,7 @@ fn clear_readonly_recursive(path: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         let mut perms = meta.permissions();
         if perms.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             let _ = std::fs::set_permissions(path, perms);
         }
@@ -230,7 +231,7 @@ fn scan_shape_text(
             };
             if matched {
                 let r = Rect::from_min_size(ts.pos, ts.galley.size()).intersect(clip);
-                if r.is_positive() && region.map_or(true, |reg| reg.intersects(r)) {
+                if r.is_positive() && region.is_none_or(|reg| reg.intersects(r)) {
                     *out = Some(r);
                 }
             }
@@ -677,6 +678,12 @@ fn p1_app_restart_restores_dormant_panes_and_all_three_wake_strategies_plus_wake
             0,
             "restart must NOT auto-spawn PTYs for Dormant panes"
         );
+        assert!(
+            h2.app.resume_dialog.open,
+            "Ask startup_resume default must open Welcome-back dialog when dormant panes exist"
+        );
+        h2.click_text("Keep dormant", true, None);
+        assert!(!h2.app.resume_dialog.open);
         let ws = h2.app.ws_mgr.active();
         assert_eq!(ws.panes.len(), 3, "all 3 panes must restore across splits");
         for pid in [&p1, &p2, &p3] {
@@ -733,11 +740,17 @@ fn p1_app_restart_restores_dormant_panes_and_all_three_wake_strategies_plus_wake
                 .count()
         };
         assert_eq!(live3(&h3), 0);
+        assert!(h3.app.resume_dialog.open);
+        h3.click_text("Keep dormant", true, None);
+        assert!(!h3.app.resume_dialog.open);
         h3.click_text("▶ Wake All", false, Some(h3.header_region()));
-        assert_eq!(
-            live3(&h3),
-            3,
-            "WakeAllDormant should wake all 3 dormant panes in active workspace"
+        assert!(
+            wait_until(Duration::from_secs(3), || {
+                h3.step(vec![]);
+                live3(&h3) == 3
+            }),
+            "WakeAllDormant should wake all 3 dormant panes in active workspace (live={})",
+            live3(&h3)
         );
     }
 }
@@ -1540,8 +1553,10 @@ fn p7_diff_studio_split_partial_hunk_review_worktree_merge_and_collisions() {
 
     let ctx = Context::default();
     ctx.set_fonts(egui::FontDefinitions::default());
-    let mut git_ui = crate::ui::drawers::GitUiState::default();
-    git_ui.diff_modal = Some(modal);
+    let mut git_ui = crate::ui::drawers::GitUiState {
+        diff_modal: Some(modal),
+        ..Default::default()
+    };
     let _ = ctx.run(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
@@ -1651,7 +1666,7 @@ fn p8_security_guardrails_risk_matrix_two_step_ui_approve_and_audit_hash_chain()
     logger.log(
         AuditEventKind::PromptDispatch,
         "Claude",
-        &dir.str_path(),
+        dir.str_path(),
         RiskLevel::Low,
         ExecutionPolicy::Guarded,
         format!("Sent token {raw_secret}"),
@@ -1659,7 +1674,7 @@ fn p8_security_guardrails_risk_matrix_two_step_ui_approve_and_audit_hash_chain()
     logger.log(
         AuditEventKind::PolicyBlock,
         "Codex",
-        &dir.str_path(),
+        dir.str_path(),
         RiskLevel::Critical,
         ExecutionPolicy::Guarded,
         format!("Blocked rm -rf / with {ghp_secret}"),

@@ -57,6 +57,7 @@ pub enum GridAction {
         pane_id: String,
         strategy: WakeStrategy,
     },
+    OpenRename(String),
     OpenHandoff(String),
     OpenUrl(String),
     OpenFileLink {
@@ -220,7 +221,7 @@ pub fn render_tiling_grid(
     }
 
     // Floating Windows Layer (panic-safe clamping on arbitrarily small viewports)
-    for (fp, frect) in floating_panes.into_iter().zip(floating_rects.into_iter()) {
+    for (fp, frect) in floating_panes.into_iter().zip(floating_rects) {
         let is_active = ws.active_pane_id.as_deref() == Some(&fp.id);
         if let Some(act) = render_floating_pane(
             ui,
@@ -556,6 +557,7 @@ fn render_header_policy_and_telemetry(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_dormant_pane_body(
     ui: &mut Ui,
     body_rect: Rect,
@@ -839,6 +841,7 @@ fn render_pane_chrome_and_terminal(
         .unwrap_or_else(|| pane.cwd.clone());
 
     let compact_hdr = header_rect.width() < 260.0;
+    let mut rename_from_menu = false;
 
     ui.allocate_new_ui(
         egui::UiBuilder::new().max_rect(header_rect.shrink2(Vec2::new(7.0, 2.0))),
@@ -860,6 +863,15 @@ fn render_pane_chrome_and_terminal(
                         ));
                         ui.spacing_mut().item_spacing.x = 5.0;
                         ui_status_orb(ui, activity);
+                        if let Some(cidx) = pane.color_idx {
+                            let (pill_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(4.0, 12.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                pill_rect,
+                                CornerRadius::same(2),
+                                crate::theme::crew_color(cidx),
+                            );
+                        }
                         let label_txt = pane
                             .custom_title
                             .as_deref()
@@ -871,19 +883,49 @@ fn render_pane_chrome_and_terminal(
                                     pane.agent.display_name()
                                 }
                             });
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(label_txt)
-                                    .color(if is_active {
-                                        p.fg_primary
-                                    } else {
-                                        p.fg_secondary
-                                    })
-                                    .size(11.5)
-                                    .strong(),
+                        let title_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(label_txt)
+                                        .color(if is_active {
+                                            p.fg_primary
+                                        } else {
+                                            p.fg_secondary
+                                        })
+                                        .size(11.5)
+                                        .strong(),
+                                )
+                                .selectable(false)
+                                .sense(Sense::click_and_drag()),
                             )
-                            .selectable(false),
-                        );
+                            .on_hover_text("Double-click or right-click to rename");
+                        if title_resp.hovered() {
+                            if title_resp.dragged() && !pane.is_maximized {
+                                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                            } else {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                        }
+                        if title_resp.clicked() {
+                            action = Some(GridAction::FocusPane(pane.id.clone()));
+                        }
+                        if title_resp.double_clicked() {
+                            action = Some(GridAction::OpenRename(pane.id.clone()));
+                        }
+                        if !pane.is_maximized && title_resp.drag_started() {
+                            if let Some(pos) = title_resp.interact_pointer_pos() {
+                                drag_state.dragged_pane_id = Some(pane.id.clone());
+                                drag_state.start_pos = pos;
+                                drag_state.is_dragging = false;
+                                action = Some(GridAction::FocusPane(pane.id.clone()));
+                            }
+                        }
+                        title_resp.context_menu(|ui| {
+                            if ui.button("Rename...").clicked() {
+                                rename_from_menu = true;
+                                ui.close_menu();
+                            }
+                        });
                         render_header_policy_and_telemetry(
                             ui,
                             pane,
@@ -902,17 +944,23 @@ fn render_pane_chrome_and_terminal(
                             );
                         }
                         if !compact_hdr {
-                            if let Some(ref role) = pane.role_alias {
-                                if !role.trim().is_empty() {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("@{role}"))
-                                                .color(p.accent_bright)
-                                                .size(10.0),
-                                        )
-                                        .selectable(false),
-                                    );
-                                }
+                            if let Some(handle_txt) = pane
+                                .role_alias
+                                .as_deref()
+                                .and_then(crate::crew::identity::normalize_handle_display)
+                            {
+                                let handle_col = pane
+                                    .color_idx
+                                    .map(crate::theme::crew_color)
+                                    .unwrap_or(p.accent_bright);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(handle_txt)
+                                            .color(handle_col)
+                                            .size(10.0),
+                                    )
+                                    .selectable(false),
+                                );
                             }
                             if let Some(alias) = &pane.profile_alias {
                                 ui.add(
@@ -1020,6 +1068,16 @@ fn render_pane_chrome_and_terminal(
             });
         },
     );
+
+    drag_resp.context_menu(|ui| {
+        if ui.button("Rename...").clicked() {
+            rename_from_menu = true;
+            ui.close_menu();
+        }
+    });
+    if rename_from_menu {
+        action = Some(GridAction::OpenRename(pane.id.clone()));
+    }
 
     match &pane.lifecycle {
         PaneLifecycle::Dormant {
@@ -1413,6 +1471,7 @@ fn render_floating_pane(
     }
 
     let mut snap_drag_started = false;
+    let mut float_rename_from_menu = false;
     ui.allocate_new_ui(
         egui::UiBuilder::new().max_rect(header_rect.shrink2(Vec2::new(10.0, 3.0))),
         |ui| {
@@ -1432,21 +1491,64 @@ fn render_floating_pane(
                         ));
                         ui.spacing_mut().item_spacing.x = 5.0;
                         ui_status_orb(ui, activity);
+                        if let Some(cidx) = pane.color_idx {
+                            let (pill_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(4.0, 12.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                pill_rect,
+                                CornerRadius::same(2),
+                                crate::theme::crew_color(cidx),
+                            );
+                        }
                         ui_icon(ui, Icon::FloatWindow, 11.5, p.accent_primary);
                         let label_txt = pane
                             .custom_title
                             .as_deref()
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or_else(|| pane.agent.display_name());
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(label_txt)
-                                    .color(p.fg_primary)
-                                    .size(12.0)
-                                    .strong(),
+                        let title_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(label_txt)
+                                        .color(p.fg_primary)
+                                        .size(12.0)
+                                        .strong(),
+                                )
+                                .selectable(false)
+                                .sense(Sense::click_and_drag()),
                             )
-                            .selectable(false),
-                        );
+                            .on_hover_text("Double-click or right-click to rename");
+                        if title_resp.hovered() {
+                            ui.ctx().set_cursor_icon(if title_resp.dragged() {
+                                CursorIcon::Grabbing
+                            } else {
+                                CursorIcon::PointingHand
+                            });
+                        }
+                        if title_resp.double_clicked() {
+                            action = Some(GridAction::OpenRename(pane.id.clone()));
+                        }
+                        if title_resp.dragged() {
+                            let d = title_resp.drag_delta();
+                            let mut r = pane.floating_rect;
+                            r.x = safe_clamp(
+                                r.x + d.x,
+                                0.0,
+                                (grid_rect.width() - frect.width()).max(0.0),
+                            );
+                            r.y = safe_clamp(
+                                r.y + d.y,
+                                0.0,
+                                (grid_rect.height() - frect.height()).max(0.0),
+                            );
+                            action = Some(GridAction::UpdateFloatRect(pane.id.clone(), r));
+                        }
+                        title_resp.context_menu(|ui| {
+                            if ui.button("Rename...").clicked() {
+                                float_rename_from_menu = true;
+                                ui.close_menu();
+                            }
+                        });
                         render_header_policy_and_telemetry(
                             ui,
                             pane,
@@ -1463,6 +1565,26 @@ fn render_floating_pane(
                                 )
                                 .selectable(false),
                             );
+                        }
+                        if header_rect.width() >= 260.0 {
+                            if let Some(handle_txt) = pane
+                                .role_alias
+                                .as_deref()
+                                .and_then(crate::crew::identity::normalize_handle_display)
+                            {
+                                let handle_col = pane
+                                    .color_idx
+                                    .map(crate::theme::crew_color)
+                                    .unwrap_or(p.accent_bright);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(handle_txt)
+                                            .color(handle_col)
+                                            .size(10.0),
+                                    )
+                                    .selectable(false),
+                                );
+                            }
                         }
                         if let Some(ref alias) = pane.profile_alias {
                             ui.add(
@@ -1531,6 +1653,16 @@ fn render_floating_pane(
             });
         },
     );
+
+    move_resp.context_menu(|ui| {
+        if ui.button("Rename...").clicked() {
+            float_rename_from_menu = true;
+            ui.close_menu();
+        }
+    });
+    if float_rename_from_menu {
+        action = Some(GridAction::OpenRename(pane.id.clone()));
+    }
 
     match &pane.lifecycle {
         PaneLifecycle::Dormant {

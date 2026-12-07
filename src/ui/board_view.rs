@@ -62,6 +62,7 @@ impl Default for BoardUiState {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum BoardAction {
     None,
     DispatchTask(AgentTask),
@@ -620,6 +621,11 @@ pub fn render_board_view(
                                                                                         workspaces,
                                                                                         pty_mgr,
                                                                                     );
+                                                                                let linked_pane_meta =
+                                                                                    resolve_linked_pane_meta(
+                                                                                        task,
+                                                                                        workspaces,
+                                                                                    );
                                                                                 let is_selected = state
                                                                                     .selected_task_id
                                                                                     .as_deref()
@@ -659,6 +665,7 @@ pub fn render_board_view(
                                                                                                     task,
                                                                                                     &snapshot_tasks,
                                                                                                     live_state,
+                                                                                                    linked_pane_meta.as_ref(),
                                                                                                     state,
                                                                                                     move_req,
                                                                                                     del_req,
@@ -856,6 +863,7 @@ fn render_kanban_card_contents(
     task: &AgentTask,
     all_tasks: &[AgentTask],
     live_state: Option<AgentActivityState>,
+    linked_meta: Option<&(String, Option<String>, Option<u8>)>,
     state: &mut BoardUiState,
     move_req: &mut Option<(String, KanbanStatus)>,
     del_req: &mut Option<String>,
@@ -1021,6 +1029,36 @@ fn render_kanban_card_contents(
                 .wrap()
                 .selectable(false),
             );
+
+            if let Some((pane_name, pane_handle, pane_color)) = linked_meta {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(cidx) = *pane_color {
+                        let (pill_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(4.0, 11.0), Sense::hover());
+                        ui.painter().rect_filled(
+                            pill_rect,
+                            CornerRadius::same(2),
+                            crate::theme::crew_color(cidx),
+                        );
+                    }
+                    let label = match pane_handle {
+                        Some(h) if h != pane_name => format!("{pane_name} ({h})"),
+                        _ => pane_name.clone(),
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(label)
+                                .color(p.fg_secondary)
+                                .monospace()
+                                .size(10.0),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                });
+            }
 
             if !task.tags.is_empty() || !task.checklist.is_empty() {
                 ui.add_space(3.0);
@@ -1494,6 +1532,7 @@ fn render_task_detail_drawer(
             if let Some((ws_id, pane_id, session_id, live_state, is_alive, snippet)) =
                 resolve_linked_pane_detail(&task, workspaces, pty_mgr)
             {
+                let linked_meta = resolve_linked_pane_meta(&task, workspaces);
                 egui::Frame::new()
                     .fill(p.bg_terminal)
                     .stroke(Stroke::new(
@@ -1509,6 +1548,31 @@ fn render_task_detail_drawer(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui_status_orb(ui, live_state);
+                            if let Some((ref pname, ref phandle, pcolor)) = linked_meta {
+                                if let Some(cidx) = pcolor {
+                                    let (pill_rect, _) = ui
+                                        .allocate_exact_size(Vec2::new(4.0, 11.0), Sense::hover());
+                                    ui.painter().rect_filled(
+                                        pill_rect,
+                                        CornerRadius::same(2),
+                                        crate::theme::crew_color(cidx),
+                                    );
+                                }
+                                let lbl = match phandle {
+                                    Some(h) if h != pname => format!("{pname} ({h})"),
+                                    _ => pname.clone(),
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(lbl)
+                                            .color(p.fg_primary)
+                                            .size(11.0)
+                                            .strong(),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            }
                             ui.label(
                                 RichText::new(live_state.label())
                                     .color(live_state.color())
@@ -1629,6 +1693,22 @@ fn preview_text(raw: &str, max_chars: usize) -> (String, bool) {
         s.push('…');
         (s, true)
     }
+}
+
+fn resolve_linked_pane_meta(
+    task: &AgentTask,
+    workspaces: &[Workspace],
+) -> Option<(String, Option<String>, Option<u8>)> {
+    let ws_id = task.linked_ws_id.as_ref()?;
+    let pane_id = task.linked_pane_id.as_ref()?;
+    let ws = workspaces.iter().find(|w| &w.id == ws_id)?;
+    let pane = ws.panes.get(pane_id)?;
+    let name = crate::crew::identity::pane_display_name(pane).to_string();
+    let handle = pane
+        .role_alias
+        .as_deref()
+        .and_then(crate::crew::identity::normalize_handle_display);
+    Some((name, handle, pane.color_idx))
 }
 
 fn resolve_linked_pane_state(

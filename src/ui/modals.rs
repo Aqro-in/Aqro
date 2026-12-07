@@ -143,6 +143,7 @@ fn tokenize_cli_args(raw: &str) -> Result<Vec<String>, String> {
 
 pub struct LauncherState {
     pub open: bool,
+    pub name: String,
     pub agent: AgentType,
     pub profile_id: String,
     pub cwd: String,
@@ -159,6 +160,7 @@ impl Default for LauncherState {
     fn default() -> Self {
         Self {
             open: false,
+            name: String::new(),
             agent: AgentType::Agy,
             profile_id: String::new(),
             cwd: String::new(),
@@ -174,6 +176,7 @@ impl Default for LauncherState {
 }
 
 pub struct LaunchRequest {
+    pub name: Option<String>,
     pub agent: AgentType,
     pub profile_id: Option<String>,
     pub cwd: String,
@@ -196,12 +199,11 @@ pub fn render_launcher_modal(
     }
 
     // Clear stale or mismatched profile IDs while preserving explicit System Default ("").
-    if state.agent == AgentType::Custom {
-        state.profile_id.clear();
-    } else if !state.profile_id.is_empty()
-        && !profiles
-            .iter()
-            .any(|pr| pr.id == state.profile_id && pr.agent == state.agent)
+    if state.agent == AgentType::Custom
+        || (!state.profile_id.is_empty()
+            && !profiles
+                .iter()
+                .any(|pr| pr.id == state.profile_id && pr.agent == state.agent))
     {
         state.profile_id.clear();
     }
@@ -226,6 +228,12 @@ pub fn render_launcher_modal(
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             let parsed_args = tokenize_cli_args(&state.custom_args);
+            let name_trimmed = state.name.trim();
+            let name_validation = if name_trimmed.is_empty() {
+                Ok(None)
+            } else {
+                crate::crew::identity::validate_name(name_trimmed).map(Some)
+            };
 
             egui::ScrollArea::vertical()
                 .id_salt("launcher_body_scroll")
@@ -381,6 +389,21 @@ pub fn render_launcher_modal(
                                     ui.selectable_value(&mut state.profile_id, pr.id.clone(), lbl);
                                 }
                             });
+                    }
+
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Name (Optional)").color(p.fg_secondary).monospace());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.name)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Auto-named if blank (e.g. Builder, Code Reviewer)..."),
+                    );
+                    if let Err(ref name_err) = name_validation {
+                        ui.label(
+                            RichText::new(format!("⚠ {name_err}"))
+                                .color(p.status_error)
+                                .small(),
+                        );
                     }
 
                     ui.add_space(6.0);
@@ -556,7 +579,7 @@ pub fn render_launcher_modal(
                     close_win = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_launch = parsed_args.is_ok();
+                    let can_launch = parsed_args.is_ok() && name_validation.is_ok();
                     let go = egui::Button::new(
                         RichText::new("▸ Launch Session")
                             .color(p.fg_on_accent)
@@ -592,6 +615,7 @@ pub fn render_launcher_modal(
                             }
                         };
                         launched = Some(LaunchRequest {
+                            name: name_validation.ok().flatten(),
                             agent: state.agent,
                             profile_id: if state.profile_id.is_empty() {
                                 None
@@ -606,6 +630,7 @@ pub fn render_launcher_modal(
                             args,
                             split_dir: state.split_dir,
                         });
+                        state.name.clear();
                         state.isolate_worktree = false;
                         state.worktree_slug.clear();
                         state.base_branch.clear();
@@ -2963,6 +2988,7 @@ pub enum PaletteCommand {
     OpenBroadcast,
     OpenAuditLog,
     OpenShortcuts,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3364,6 +3390,11 @@ pub fn render_omni_spotlight(
             "Ctrl+/",
             PaletteCommand::OpenShortcuts,
         ),
+        (
+            "Open Studio Settings (Startup Resume)",
+            "",
+            PaletteCommand::OpenSettings,
+        ),
     ];
 
     let mut all_entries: Vec<SpotlightEntry> = Vec::with_capacity(
@@ -3396,11 +3427,7 @@ pub fn render_omni_spotlight(
         panes.sort_by(|a, b| a.id.cmp(&b.id));
         for pn in panes {
             let urgent = urgent_set.contains(pn.id.as_str());
-            let label = pn
-                .custom_title
-                .as_deref()
-                .or(pn.role_alias.as_deref())
-                .unwrap_or_else(|| pn.agent.display_name());
+            let label = crate::crew::identity::pane_display_with_handle(pn);
             let wt_part = pn
                 .worktree_branch
                 .as_deref()
@@ -4216,11 +4243,7 @@ pub fn render_handoff_modal(
                         .as_deref()
                         .and_then(|id| panes.get(id))
                         .map(|pn| {
-                            let lbl = pn
-                                .custom_title
-                                .as_deref()
-                                .or(pn.role_alias.as_deref())
-                                .unwrap_or_else(|| pn.agent.short_badge());
+                            let lbl = crate::crew::identity::pane_display_with_handle(pn);
                             format!("{lbl} — {}", pn.cwd)
                         })
                         .unwrap_or_else(|| "Select target pane...".to_string());
@@ -4229,11 +4252,7 @@ pub fn render_handoff_modal(
                         .selected_text(sel_text)
                         .show_ui(ui, |ui| {
                             for pn in sorted_panes {
-                                let lbl = pn
-                                    .custom_title
-                                    .as_deref()
-                                    .or(pn.role_alias.as_deref())
-                                    .unwrap_or_else(|| pn.agent.short_badge());
+                                let lbl = crate::crew::identity::pane_display_with_handle(pn);
                                 let wt = pn
                                     .worktree_branch
                                     .as_deref()
@@ -4345,7 +4364,7 @@ pub fn render_handoff_modal(
                             state.source_label, state.source_cwd
                         );
                         if !state.note.trim().is_empty() {
-                            payload.push_str("\n");
+                            payload.push('\n');
                             payload.push_str(state.note.trim());
                             payload.push('\n');
                         }

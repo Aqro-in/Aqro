@@ -65,6 +65,7 @@ pub struct PaneUiState {
     pub risky_approve_armed_sig: Option<String>,
     cached_regex_key: Option<(String, bool, bool, bool)>,
     cached_regex: Option<Result<Regex, String>>,
+    #[allow(clippy::type_complexity)]
     cached_search_key: Option<(String, String, bool, bool, bool, u64, u16, u16)>,
     cached_search_matches: Vec<SearchMatch>,
     cached_total_sb: usize,
@@ -305,6 +306,7 @@ fn compute_jump_scrollback(lfb: usize, vis_rows: u16, total_sb: usize) -> usize 
     raw.min(max_sb)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_terminal_pane(
     ui: &mut Ui,
     rect: Rect,
@@ -372,14 +374,14 @@ pub fn render_terminal_pane(
     // Only fall back to search_was_focused when focus just became None (dropped by begin_pass),
     // so an open modal TextEdit keeps its own Escape handling.
     let mut search_escaped_this_frame = false;
-    if state.search_open && (search_has_focus || (state.search_was_focused && !any_widget_focused))
+    if state.search_open
+        && (search_has_focus || (state.search_was_focused && !any_widget_focused))
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
     {
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            state.search_open = false;
-            state.search_was_focused = false;
-            search_escaped_this_frame = true;
-            ui.memory_mut(|m| m.request_focus(interact_id));
-        }
+        state.search_open = false;
+        state.search_was_focused = false;
+        search_escaped_this_frame = true;
+        ui.memory_mut(|m| m.request_focus(interact_id));
     }
 
     let wants_terminal_focus = f6_cycle.is_none()

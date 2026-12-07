@@ -12,6 +12,7 @@ pub struct WorkspaceManager {
     pub last_pane_rects: HashMap<String, egui::Rect>,
     id_counter: u64,
     ws_title_counter: u64,
+    color_cursor: u8,
 }
 
 impl WorkspaceManager {
@@ -29,6 +30,7 @@ impl WorkspaceManager {
             last_pane_rects: HashMap::new(),
             id_counter: 1,
             ws_title_counter: 1,
+            color_cursor: 0,
         }
     }
 
@@ -84,6 +86,7 @@ impl WorkspaceManager {
             .max()
             .unwrap_or(1);
         let ws_title_counter = (state.workspaces.len() as u64).max(max_title_num).max(1);
+        let color_cursor = crate::crew::identity::resume_color_cursor(&state.workspaces);
 
         Self {
             workspaces: state.workspaces,
@@ -91,6 +94,7 @@ impl WorkspaceManager {
             last_pane_rects: HashMap::new(),
             id_counter,
             ws_title_counter,
+            color_cursor,
         }
     }
 
@@ -273,6 +277,14 @@ impl WorkspaceManager {
             .map(|s| s.to_string())
             .unwrap_or_else(|| self.active_workspace_id.clone());
 
+        if !self.workspaces.iter().any(|w| w.id == ws_id) {
+            return pane_id;
+        }
+
+        let (auto_name, auto_handle) =
+            crate::crew::identity::auto_identity_for_workspaces(agent, &self.workspaces);
+        let assigned_color = crate::crew::identity::next_color_idx(&mut self.color_cursor);
+
         let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) else {
             return pane_id;
         };
@@ -306,8 +318,11 @@ impl WorkspaceManager {
             lifecycle: PaneLifecycle::Live,
             policy: ExecutionPolicy::Guarded,
             base_branch: None,
-            role_alias: None,
-            custom_title: None,
+            role_alias: Some(auto_handle),
+            custom_title: Some(auto_name),
+            color_idx: Some(assigned_color),
+            native: None,
+            last_active_at: None,
         };
 
         let new_leaf = LayoutNode::Pane {
@@ -1638,5 +1653,77 @@ mod tests {
         if let LayoutNode::Split { ratio, .. } = mgr.active().layout.as_ref().unwrap() {
             assert!((*ratio - 0.10).abs() < 1e-4, "expected clamp 0.10, got {ratio}");
         }
+    }
+
+    #[test]
+    fn auto_naming_and_round_robin_colors_across_workspaces() {
+        let mut mgr = WorkspaceManager::new();
+        let p1 = mgr.insert_pane_into_workspace(
+            None,
+            "s1".into(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            ".".into(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let ws2 = mgr.create_workspace(Some("2: Second"));
+        let p2 = mgr.insert_pane_into_workspace(
+            Some(&ws2),
+            "s2".into(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            ".".into(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let p3 = mgr.insert_pane_into_workspace(
+            Some(&ws2),
+            "s3".into(),
+            AgentType::Agy,
+            "AGY".into(),
+            None,
+            None,
+            ".".into(),
+            vec![],
+            SplitDirection::Vertical,
+        );
+
+        let pane1 = &mgr.workspaces[0].panes[&p1];
+        assert_eq!(pane1.custom_title.as_deref(), Some("Claude 1"));
+        assert_eq!(pane1.role_alias.as_deref(), Some("@claude-1"));
+        assert_eq!(pane1.color_idx, Some(0));
+
+        let pane2 = &mgr.workspaces[1].panes[&p2];
+        assert_eq!(pane2.custom_title.as_deref(), Some("Claude 2"));
+        assert_eq!(pane2.role_alias.as_deref(), Some("@claude-2"));
+        assert_eq!(pane2.color_idx, Some(1));
+
+        let pane3 = &mgr.workspaces[1].panes[&p3];
+        assert_eq!(pane3.custom_title.as_deref(), Some("AGY 1"));
+        assert_eq!(pane3.role_alias.as_deref(), Some("@agy-1"));
+        assert_eq!(pane3.color_idx, Some(2));
+
+        // Cycle past CREW_PALETTE_LEN (8) to verify wrap-around
+        let mut last_colors = Vec::new();
+        for idx in 3..10 {
+            let pid = mgr.insert_pane_into_workspace(
+                Some(&ws2),
+                format!("s-extra-{idx}"),
+                AgentType::Codex,
+                "CODEX".into(),
+                None,
+                None,
+                ".".into(),
+                vec![],
+                SplitDirection::Horizontal,
+            );
+            last_colors.push(mgr.workspaces[1].panes[&pid].color_idx.unwrap());
+        }
+        assert_eq!(last_colors, vec![3, 4, 5, 6, 7, 0, 1]);
     }
 }

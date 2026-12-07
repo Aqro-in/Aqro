@@ -1409,8 +1409,7 @@ fn handle_git_request(req: GitRequest, tx: &Sender<GitEvent>) {
                     if o.status.success() {
                         Ok(o)
                     } else {
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::Other,
+                        Err(std::io::Error::other(
                             String::from_utf8_lossy(&o.stderr).trim().to_string(),
                         ))
                     }
@@ -1998,7 +1997,7 @@ pub fn provision_git_worktree_from(
     let main_root = resolve_main_worktree_root(base_cwd)?;
     let resolved_ref = match base_ref.map(str::trim).filter(|s| !s.is_empty()) {
         None => "HEAD".to_string(),
-        Some(r) if r == "HEAD" => "HEAD".to_string(),
+        Some("HEAD") => "HEAD".to_string(),
         Some(r) if is_safe_branch_name(r) || is_valid_git_oid(r) => r.to_string(),
         Some(bad) => return Err(format!("Rejected unsafe base ref '{bad}'")),
     };
@@ -2118,8 +2117,8 @@ fn collect_dirty_paths(root: &str) -> HashSet<String> {
         for f in st
             .staged
             .into_iter()
-            .chain(st.unstaged.into_iter())
-            .chain(st.untracked.into_iter())
+            .chain(st.unstaged)
+            .chain(st.untracked)
         {
             let clean = f.path.replace('\\', "/").trim_end_matches('/').to_string();
             if !clean.is_empty() {

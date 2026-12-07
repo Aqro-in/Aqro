@@ -50,6 +50,7 @@ pub enum HeaderAction {
     ToggleAuditLog,
     CycleTheme,
     OpenShortcuts,
+    OpenSettings,
     WindowMinimize,
     WindowToggleMaximize,
     WindowClose,
@@ -217,6 +218,10 @@ pub fn render_header(
                         }
                         if ui.button("Open Existing Folder...  (Ctrl+O)").clicked() {
                             action = HeaderAction::OpenExistingFolder;
+                            ui.close_menu();
+                        }
+                        if ui.button("Studio Settings...").clicked() {
+                            action = HeaderAction::OpenSettings;
                             ui.close_menu();
                         }
                         ui.separator();
