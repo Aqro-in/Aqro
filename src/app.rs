@@ -1,5 +1,5 @@
 use egui::{Context, CornerRadius, Key, Modifiers, Order, Pos2, RichText, Stroke};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -8,8 +8,9 @@ use crate::crew::identity::{
     pane_display_name, pane_display_with_handle, resolve_spawn_identity,
 };
 use crate::crew::native_session::{
-    agent_supports_discovery, is_valid_native_session_id, prepare_fresh_launch_args_and_native,
-    resolve_wake_resume_args, DiscoverCtx, DiscoverEnvPaths, NativeDiscoveryWorker,
+    agent_supports_discovery, extract_explicit_native_id, is_valid_native_session_id,
+    prepare_fresh_launch_args_and_native, resolve_wake_resume_args, DiscoverCtx,
+    DiscoverEnvPaths, LiveNativeSessionRegistry, NativeDiscoveryWorker,
 };
 use crate::managers::agents::{resolve_binary_path, AgentDetector};
 use crate::managers::audit::{AuditEventKind, AuditLogger};
@@ -21,8 +22,9 @@ use crate::managers::prompts::{PromptContext, PromptVaultManager};
 use crate::managers::pty::{PtyManager, TerminalSession};
 use crate::managers::session_store::{SessionStore, MAX_SNAPSHOT_LINES};
 use crate::managers::skills::SkillLibrary;
-use crate::managers::tasks::TaskBoardManager;
+use crate::managers::tasks::{StartupResume, TaskBoardManager};
 use crate::managers::{apply_no_window, aqro_home, system32_exe};
+use crate::notify::{AttentionHub, NotifyConfig, WatchTarget};
 use crate::theme::{apply_theme_visuals, install_fonts_once, paint_modal_scrim, palette};
 use crate::tiling::WorkspaceManager;
 use crate::types::{
@@ -50,6 +52,10 @@ use crate::ui::modals::{
     ProfilesModalState, SkillModalState, SpotlightAction, SpotlightContext,
 };
 use crate::ui::rename_popup::{render_rename_popup, RenameAction, RenamePopupState};
+use crate::ui::resume_dialog::{
+    render_resume_dialog, ResumeDialogAction, ResumeDialogState,
+};
+use crate::ui::settings_modal::{render_settings_modal, SettingsAction, SettingsModalState};
 use crate::ui::sidebar::{collect_fleet_entries, render_project_sidebar, SidebarAction};
 use crate::ui::terminal_view::{terminal_canvas_id, PaneUiState};
 use crate::ui::thread_view::{render_thread_view, ThreadAction, ThreadUiState};
@@ -111,6 +117,9 @@ pub struct AqroApp {
     pub git_worker: GitWorker,
     pub discovery_worker: NativeDiscoveryWorker,
     discovery_pending_panes: HashMap<String, String>,
+    pub native_registry: LiveNativeSessionRegistry,
+    pub wake_queue: VecDeque<(String, WakeStrategy)>,
+    next_wake_at: Option<Instant>,
     pub ws_mgr: WorkspaceManager,
     pub session_store: SessionStore,
     pub audit_logger: AuditLogger,
@@ -160,17 +169,42 @@ pub struct AqroApp {
     pub audit_modal: AuditLogModalState,
     pub handoff_modal: HandoffModalState,
     pub rename_popup: RenamePopupState,
+    pub resume_dialog: ResumeDialogState,
+    pub settings_modal: SettingsModalState,
     pub template_preview: Option<TemplatePreviewState>,
     pub shortcuts_open: bool,
     pub quit_confirm_open: bool,
     pub allow_immediate_quit: bool,
 
     pub toast: Option<(String, bool, Instant)>,
+
+    /// Desktop attention notifications (toasts, chimes, floating bubble).
+    pub attention: AttentionHub,
+}
+
+fn notify_config(s: &crate::managers::tasks::AppSettings) -> NotifyConfig {
+    NotifyConfig {
+        desktop: s.notify_desktop,
+        sound: s.notify_sound,
+        bubble: s.notify_bubble,
+        on_done: s.notify_on_done,
+        reduced_motion: s.reduced_motion,
+    }
 }
 
 impl AqroApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::new_with_ctx(cc.egui_ctx.clone())
+        let app = Self::new_with_ctx(cc.egui_ctx.clone());
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = cc.window_handle() {
+                if let RawWindowHandle::Win32(w) = handle.as_raw() {
+                    app.attention.set_root_hwnd(w.hwnd.get());
+                }
+            }
+        }
+        app
     }
 
     pub fn new_with_ctx(egui_ctx: Context) -> Self {
@@ -264,7 +298,30 @@ impl AqroApp {
             policy: default_policy,
             ..Default::default()
         };
+        let mut resume_dialog = ResumeDialogState::from_workspaces(&ws_mgr.workspaces);
+        let mut wake_queue = VecDeque::new();
+        if !resume_dialog.rows.is_empty() {
+            match task_mgr.settings.startup_resume {
+                StartupResume::Ask => {
+                    resume_dialog.open = true;
+                }
+                StartupResume::Auto => {
+                    for row in &resume_dialog.rows {
+                        wake_queue.push_back((row.pane_id.clone(), WakeStrategy::Resume));
+                    }
+                }
+                StartupResume::Never => {}
+            }
+        }
+
         let now = Instant::now();
+        // Watcher thread only in the real app; unit tests construct many apps and must stay silent.
+        let attention = AttentionHub::new(
+            &egui_ctx,
+            notify_config(&task_mgr.settings),
+            task_mgr.settings.bubble_center,
+            !cfg!(test),
+        );
 
         Self {
             agent_detector: AgentDetector::new(),
@@ -277,6 +334,9 @@ impl AqroApp {
             git_worker,
             discovery_worker,
             discovery_pending_panes: HashMap::new(),
+            native_registry: LiveNativeSessionRegistry::default(),
+            wake_queue,
+            next_wake_at: None,
             ws_mgr,
             session_store,
             audit_logger,
@@ -320,11 +380,14 @@ impl AqroApp {
             audit_modal: AuditLogModalState::default(),
             handoff_modal: HandoffModalState::default(),
             rename_popup: RenamePopupState::default(),
+            resume_dialog,
+            settings_modal: SettingsModalState::default(),
             template_preview: None,
             shortcuts_open: false,
             quit_confirm_open: false,
             allow_immediate_quit: false,
             toast: None,
+            attention,
         }
     }
 
@@ -354,6 +417,8 @@ impl AqroApp {
             || self.audit_modal.open
             || self.handoff_modal.open
             || self.rename_popup.open
+            || self.resume_dialog.open
+            || self.settings_modal.open
             || self.template_preview.as_ref().is_some_and(|t| t.open)
             || self.shortcuts_open
             || self.quit_confirm_open
@@ -377,6 +442,8 @@ impl AqroApp {
         self.audit_modal.open = false;
         self.handoff_modal.open = false;
         self.rename_popup.close();
+        self.resume_dialog.close();
+        self.settings_modal.open = false;
         self.template_preview = None;
         self.shortcuts_open = false;
         self.git_ui.diff_modal = None;
@@ -501,11 +568,16 @@ impl AqroApp {
         if !self.task_mgr.settings.restore_sessions {
             return;
         }
-        if with_snapshots {
-            for ws in &self.ws_mgr.workspaces {
-                for pane in ws.panes.values() {
-                    if matches!(pane.lifecycle, PaneLifecycle::Live) {
-                        if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
+        // Sample `last_active_at` from PTY output timestamps only on save, never per frame.
+        for ws in &mut self.ws_mgr.workspaces {
+            for pane in ws.panes.values_mut() {
+                if matches!(pane.lifecycle, PaneLifecycle::Live) {
+                    if let Some(sess) = self.pty_mgr.get(&pane.session_id) {
+                        if let Some(ts) = sess.last_output_epoch_secs() {
+                            pane.last_active_at =
+                                Some(pane.last_active_at.map_or(ts, |prev| prev.max(ts)));
+                        }
+                        if with_snapshots {
                             let lines = sess.extract_scrollback_tail(MAX_SNAPSHOT_LINES);
                             self.session_store.save_pane_snapshot(&pane.id, &lines);
                         }
@@ -541,6 +613,18 @@ impl AqroApp {
             self.palette_ui.open = true;
             self.palette_ui.query.clear();
             self.palette_ui.request_focus = true;
+        }
+    }
+
+    fn toggle_settings_modal(&mut self) {
+        if self.quit_confirm_open {
+            return;
+        }
+        if self.settings_modal.open {
+            self.settings_modal.open = false;
+        } else {
+            self.close_non_quit_modals();
+            self.settings_modal.open = true;
         }
     }
 
@@ -997,13 +1081,23 @@ impl AqroApp {
             if already_claimed {
                 continue;
             }
+            self.prune_native_registry();
+            if self
+                .native_registry
+                .owner_of(res.agent, &res.native.id)
+                .is_some_and(|owner| owner != res.pane_id)
+            {
+                continue;
+            }
             let mut applied = false;
+            let mut claimed_id = None;
             for ws in &mut self.ws_mgr.workspaces {
                 if let Some(p) = ws.panes.get_mut(&res.pane_id) {
                     if p.session_id == res.session_id
                         && p.agent == res.agent
                         && p.native.is_none()
                     {
+                        claimed_id = Some(res.native.id.clone());
                         p.native = Some(res.native);
                         applied = true;
                     }
@@ -1011,6 +1105,13 @@ impl AqroApp {
                 }
             }
             if applied {
+                if let Some(nid) = claimed_id {
+                    if self.is_pane_process_live(&res.pane_id) {
+                        let _ = self
+                            .native_registry
+                            .try_acquire(res.agent, &nid, &res.pane_id);
+                    }
+                }
                 self.discovery_pending_panes.remove(&res.pane_id);
                 self.session_dirty = true;
             }
@@ -1049,6 +1150,186 @@ impl AqroApp {
         }
     }
 
+    fn prune_native_registry(&mut self) {
+        let ws_mgr = &self.ws_mgr;
+        let pty_mgr = &self.pty_mgr;
+        self.native_registry.prune_non_live(|pid| {
+            ws_mgr.workspaces.iter().any(|ws| {
+                ws.panes.get(pid).is_some_and(|p| {
+                    matches!(p.lifecycle, PaneLifecycle::Live)
+                        && pty_mgr
+                            .get(&p.session_id)
+                            .is_some_and(|s| s.is_exited().is_none())
+                })
+            })
+        });
+    }
+
+    fn is_pane_process_live(&self, pane_id: &str) -> bool {
+        let Some(pane) = self.find_pane_across_workspaces(pane_id) else {
+            return false;
+        };
+        matches!(pane.lifecycle, PaneLifecycle::Live)
+            && self
+                .pty_mgr
+                .get(&pane.session_id)
+                .is_some_and(|s| s.is_exited().is_none())
+    }
+
+    fn pane_owner_label(&self, pane_id: &str) -> String {
+        if let Some(pane) = self.find_pane_across_workspaces(pane_id) {
+            if let Some(ref handle) = pane.role_alias {
+                if !handle.trim().is_empty() {
+                    return handle.clone();
+                }
+            }
+            return pane_display_name(&pane).to_string();
+        }
+        pane_id.to_string()
+    }
+
+    /// S21: Checks whether `(agent, native_id)` is free (not live in any other pane).
+    /// Returns `Err(owner_label)` if another live pane already holds it.
+    fn check_native_session_available(
+        &mut self,
+        agent: AgentType,
+        native_id: &str,
+        requester_pane_id: &str,
+    ) -> Result<(), String> {
+        if !is_valid_native_session_id(agent, native_id) {
+            return Ok(());
+        }
+        self.prune_native_registry();
+
+        let req_key = if agent == AgentType::Claude {
+            native_id.trim().to_ascii_lowercase()
+        } else {
+            native_id.trim().to_string()
+        };
+
+        // Also reconcile against any live workspace pane whose native ID matches (defensive backup).
+        let live_conflict = self.ws_mgr.workspaces.iter().find_map(|ws| {
+            ws.panes.values().find_map(|other| {
+                if other.id == requester_pane_id
+                    || other.agent != agent
+                    || !matches!(other.lifecycle, PaneLifecycle::Live)
+                {
+                    return None;
+                }
+                let pty_alive = self
+                    .pty_mgr
+                    .get(&other.session_id)
+                    .is_some_and(|s| s.is_exited().is_none());
+                if !pty_alive {
+                    return None;
+                }
+                let other_id = other
+                    .native
+                    .as_ref()
+                    .map(|n| n.id.clone())
+                    .or_else(|| extract_explicit_native_id(other.agent, &other.args))?;
+                let other_key = if agent == AgentType::Claude {
+                    other_id.trim().to_ascii_lowercase()
+                } else {
+                    other_id.trim().to_string()
+                };
+                if other_key == req_key {
+                    Some(other.id.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(owner_id) = live_conflict {
+            let _ = self.native_registry.try_acquire(agent, native_id, &owner_id);
+            return Err(self.pane_owner_label(&owner_id));
+        }
+
+        if let Some(owner_id) = self.native_registry.owner_of(agent, native_id) {
+            if owner_id != requester_pane_id {
+                return Err(self.pane_owner_label(owner_id));
+            }
+        }
+        Ok(())
+    }
+
+    fn enqueue_staggered_wakes(&mut self, pane_ids: Vec<String>, strategy: WakeStrategy) {
+        for pid in pane_ids {
+            if !self.wake_queue.iter().any(|(existing, _)| existing == &pid) {
+                self.wake_queue.push_back((pid, strategy));
+            }
+        }
+    }
+
+    fn process_wake_queue(&mut self, ctx: &Context) {
+        if self.wake_queue.is_empty() {
+            self.next_wake_at = None;
+            return;
+        }
+        let now = Instant::now();
+        if self.next_wake_at.is_none_or(|t| now >= t) {
+            let mut woke_any = false;
+            while let Some((pid, strategy)) = self.wake_queue.pop_front() {
+                let focus_after = self.wake_queue.is_empty();
+                if self.wake_pane(ctx, &pid, strategy, focus_after) {
+                    woke_any = true;
+                    break;
+                }
+            }
+            if self.wake_queue.is_empty() {
+                self.next_wake_at = None;
+            } else if woke_any {
+                self.next_wake_at = Some(Instant::now() + Duration::from_millis(250));
+            }
+        }
+        if !self.wake_queue.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn start_fresh_clear_dormant(&mut self, ctx: &Context) {
+        self.wake_queue.clear();
+        self.next_wake_at = None;
+        let has_any_live = self.ws_mgr.workspaces.iter().any(|ws| {
+            ws.panes
+                .values()
+                .any(|p| matches!(p.lifecycle, PaneLifecycle::Live))
+        });
+        if !has_any_live {
+            self.drag_state = DragSnapState::default();
+            self.pane_ui.clear();
+            self.pending_briefs.clear();
+            self.native_registry = LiveNativeSessionRegistry::default();
+            self.ws_mgr = WorkspaceManager::new();
+            self.task_mgr.clear_all_runtime_links();
+            self.session_store.prune_stale_snapshots(&[]);
+            self.persist_session_state(false);
+            self.show_toast("Cleared restored sessions — starting fresh", false);
+            return;
+        }
+        let dormant_ids: Vec<(String, String)> = self
+            .ws_mgr
+            .workspaces
+            .iter()
+            .flat_map(|ws| {
+                ws.panes
+                    .values()
+                    .filter(|p| matches!(p.lifecycle, PaneLifecycle::Dormant { .. }))
+                    .map(|p| (ws.id.clone(), p.id.clone()))
+            })
+            .collect();
+        let prev_active_ws = self.ws_mgr.active_workspace_id.clone();
+        for (ws_id, pid) in dormant_ids {
+            self.ws_mgr.active_workspace_id = ws_id;
+            self.remove_pane_with_cleanup(ctx, &pid);
+        }
+        if self.ws_mgr.has_workspace(&prev_active_ws) {
+            self.ws_mgr.active_workspace_id = prev_active_ws;
+        }
+        self.session_dirty = true;
+        self.show_toast("Cleared dormant sessions", false);
+    }
+
     fn wake_pane(
         &mut self,
         ctx: &Context,
@@ -1061,6 +1342,38 @@ impl AqroApp {
         };
         if !matches!(pane.lifecycle, PaneLifecycle::Dormant { .. }) {
             return false;
+        }
+
+        let target_native_id = match strategy {
+            WakeStrategy::Resume => pane
+                .native
+                .as_ref()
+                .filter(|n| is_valid_native_session_id(pane.agent, &n.id))
+                .map(|n| n.id.clone())
+                .or_else(|| extract_explicit_native_id(pane.agent, &pane.args)),
+            WakeStrategy::Fresh | WakeStrategy::Shell => None,
+        };
+        if let Some(ref nid) = target_native_id {
+            if let Err(owner_label) =
+                self.check_native_session_available(pane.agent, nid, &pane.id)
+            {
+                self.audit_logger.log(
+                    AuditEventKind::PolicyBlock,
+                    pane.agent.display_name(),
+                    &pane.cwd,
+                    RiskLevel::Medium,
+                    pane.policy,
+                    format!(
+                        "Refused duplicate native session wake for {} (already running in {owner_label})",
+                        pane.id
+                    ),
+                );
+                self.show_toast(
+                    format!("Refused: session already running in {owner_label}"),
+                    true,
+                );
+                return false;
+            }
         }
 
         let resolved_profile = if strategy == WakeStrategy::Shell || pane.agent == AgentType::Custom {
@@ -1108,8 +1421,10 @@ impl AqroApp {
                 let fb_reason = sess.fallback_reason.clone();
                 let now_ts = chrono::Utc::now().timestamp();
                 self.cancel_native_discovery(&pane.id);
+                self.native_registry.release_pane(&pane.id);
                 self.ws_mgr.mark_pane_live(&pane.id, sid.clone());
                 let mut needs_discovery = false;
+                let mut acquired_native_id = None;
                 for ws in &mut self.ws_mgr.workspaces {
                     if let Some(p) = ws.panes.get_mut(&pane.id) {
                         p.last_active_at = Some(now_ts);
@@ -1124,12 +1439,22 @@ impl AqroApp {
                             }
                             WakeStrategy::Fresh => {
                                 p.native = if is_fb { None } else { fresh_native };
+                                if let Some(ref n) = p.native {
+                                    acquired_native_id = Some(n.id.clone());
+                                }
                             }
-                            WakeStrategy::Resume => {}
+                            WakeStrategy::Resume => {
+                                acquired_native_id = target_native_id.clone();
+                            }
                         }
                         needs_discovery = !is_fb && p.native.is_none();
                         break;
                     }
+                }
+                if let Some(ref nid) = acquired_native_id {
+                    let _ = self
+                        .native_registry
+                        .try_acquire(spawn_agent, nid, &pane.id);
                 }
                 if needs_discovery {
                     self.schedule_native_discovery(
@@ -1451,6 +1776,8 @@ impl AqroApp {
         }
         self.pane_ui.remove(pane_id);
         self.pending_briefs.retain(|pb| pb.pane_id != pane_id);
+        self.wake_queue.retain(|(pid, _)| pid != pane_id);
+        self.native_registry.release_pane(pane_id);
         self.cancel_native_discovery(pane_id);
         self.task_mgr.clear_links_for_pane(pane_id);
         self.session_store.remove_pane_snapshot(pane_id);
@@ -1479,6 +1806,8 @@ impl AqroApp {
                 }
                 self.pane_ui.remove(pid);
                 self.session_store.remove_pane_snapshot(pid);
+                self.wake_queue.retain(|(queued, _)| queued != pid);
+                self.native_registry.release_pane(pid);
                 self.cancel_native_discovery(pid);
             }
             self.pending_briefs
@@ -1614,6 +1943,27 @@ impl AqroApp {
         }
         final_args.extend(args);
 
+        let explicit_native_id = extract_explicit_native_id(agent, &final_args);
+        if let Some(ref nid) = explicit_native_id {
+            if let Err(owner_label) = self.check_native_session_available(agent, nid, "") {
+                self.audit_logger.log(
+                    AuditEventKind::PolicyBlock,
+                    agent.display_name(),
+                    cwd,
+                    RiskLevel::Medium,
+                    policy,
+                    format!(
+                        "Refused duplicate native session launch (already running in {owner_label})"
+                    ),
+                );
+                self.show_toast(
+                    format!("Refused: session already running in {owner_label}"),
+                    true,
+                );
+                return None;
+            }
+        }
+
         let (planned_name, planned_handle) = match resolve_spawn_identity(
             &self.ws_mgr.workspaces,
             agent,
@@ -1660,6 +2010,17 @@ impl AqroApp {
                 );
 
                 let needs_discovery = !is_fb && pre_assigned_native.is_none();
+                let acquired_native_id = if is_fb {
+                    None
+                } else {
+                    pre_assigned_native
+                        .as_ref()
+                        .map(|n| n.id.clone())
+                        .or(explicit_native_id)
+                };
+                if let Some(ref nid) = acquired_native_id {
+                    let _ = self.native_registry.try_acquire(agent, nid, &pane_id);
+                }
                 let ws_id = target_ws_id
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| self.ws_mgr.active_workspace_id.clone());
@@ -2024,6 +2385,7 @@ impl AqroApp {
         let dropped_brief = self.pending_briefs.len() != before_briefs;
 
         self.pane_ui.remove(pane_id);
+        self.native_registry.release_pane(pane_id);
         self.cancel_native_discovery(pane_id);
         self.task_mgr.clear_links_for_pane(pane_id);
         self.pty_mgr.kill(&pane.session_id);
@@ -2053,6 +2415,17 @@ impl AqroApp {
                 let is_fb = new_sess.is_fallback_shell;
                 let fb_reason = new_sess.fallback_reason.clone();
                 let needs_discovery = !is_fb && pre_assigned_native.is_none();
+                let acquired_native_id = if is_fb {
+                    None
+                } else {
+                    pre_assigned_native
+                        .as_ref()
+                        .map(|n| n.id.clone())
+                        .or_else(|| extract_explicit_native_id(pane.agent, &pane.args))
+                };
+                if let Some(ref nid) = acquired_native_id {
+                    let _ = self.native_registry.try_acquire(pane.agent, nid, pane_id);
+                }
                 if let Some(p) = self.ws_mgr.active_mut().panes.get_mut(pane_id) {
                     p.session_id = new_sess.id.clone();
                     p.lifecycle = PaneLifecycle::Live;
@@ -2123,6 +2496,59 @@ impl AqroApp {
             self.mode = WorkspaceMode::Code;
         }
         self.session_dirty = true;
+    }
+
+    /// Snapshot of every live pane for the background attention watcher.
+    fn attention_targets(&self) -> Vec<WatchTarget> {
+        let mut out = Vec::new();
+        for ws in &self.ws_mgr.workspaces {
+            for pane in ws.panes.values() {
+                if pane.session_id.is_empty() {
+                    continue;
+                }
+                let Some(sess) = self.pty_mgr.get(&pane.session_id) else {
+                    continue;
+                };
+                out.push(WatchTarget {
+                    session: std::sync::Arc::downgrade(&sess),
+                    session_id: pane.session_id.clone(),
+                    ws_id: ws.id.clone(),
+                    pane_id: pane.id.clone(),
+                    name: pane_display_name(pane).to_string(),
+                    agent: pane.agent,
+                    is_fallback_shell: sess.is_fallback_shell,
+                    folder: Path::new(&pane.cwd)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Per-frame bridge to the attention system: focus state, settings, targets, bubble, jumps.
+    fn sync_attention(&mut self, ctx: &Context) {
+        let (focused, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.focused.unwrap_or(true), vp.minimized.unwrap_or(false))
+        });
+        if self.attention.wants_targets() {
+            let targets = self.attention_targets();
+            self.attention.publish_targets(targets);
+        }
+        let cfg = notify_config(&self.task_mgr.settings);
+        let out = self.attention.frame(ctx, focused && !minimized, cfg);
+        if let Some((ws_id, pane_id)) = out.jump {
+            if self.find_pane_across_workspaces(&pane_id).is_some() {
+                self.close_non_quit_modals();
+                self.jump_to_pane(&ws_id, &pane_id);
+            }
+        }
+        if let Some(center) = out.save_bubble_center {
+            self.task_mgr.settings.bubble_center = Some(center);
+            self.task_mgr.save_settings();
+        }
     }
 
     fn open_launcher(&mut self) {
@@ -2436,6 +2862,7 @@ impl AqroApp {
             PaletteCommand::OpenBroadcast => self.open_broadcast_modal(),
             PaletteCommand::OpenAuditLog => self.toggle_audit_modal(),
             PaletteCommand::OpenShortcuts => self.toggle_shortcuts_modal(),
+            PaletteCommand::OpenSettings => self.toggle_settings_modal(),
         }
     }
 
@@ -2716,6 +3143,14 @@ impl AqroApp {
     pub fn render_ui_frame(&mut self, ctx: &Context) {
         self.landmark_cycled_this_frame = false;
         let p = palette();
+        // Opaque theme base under everything: the GL surface has an alpha channel (for the floating
+        // bubble), so any pixel panels leave unpainted would otherwise show the desktop through.
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(
+            ctx.screen_rect(),
+            CornerRadius::ZERO,
+            p.bg_base,
+        );
+        self.sync_attention(ctx);
 
         // Mark all live sessions hidden by default; visible rendered panes set true later in this frame
         for ws in &self.ws_mgr.workspaces {
@@ -2728,7 +3163,9 @@ impl AqroApp {
             }
         }
 
-        // Poll completed background Git Worktree provisioning jobs
+        // Poll completed background Git Worktree provisioning jobs & staggered wake queue
+        self.poll_native_discovery(ctx);
+        self.process_wake_queue(ctx);
         self.poll_native_discovery(ctx);
         let mut completed_jobs = Vec::new();
         let mut pending_jobs = Vec::new();
@@ -3134,6 +3571,7 @@ impl AqroApp {
             HeaderAction::ToggleAuditLog => self.toggle_audit_modal(),
             HeaderAction::CycleTheme => self.cycle_theme(ctx),
             HeaderAction::OpenShortcuts => self.toggle_shortcuts_modal(),
+            HeaderAction::OpenSettings => self.toggle_settings_modal(),
             HeaderAction::WindowMinimize => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
@@ -3374,7 +3812,7 @@ impl AqroApp {
                 self.renaming_ws = None;
             }
             WorkspaceBarAction::WakeAllDormant => {
-                let dormant_ids: Vec<String> = self
+                let mut dormant_ids: Vec<String> = self
                     .ws_mgr
                     .workspaces
                     .iter()
@@ -3385,14 +3823,20 @@ impl AqroApp {
                             .map(|pn| pn.id.clone())
                     })
                     .collect();
-                let mut woke = 0usize;
-                for pid in dormant_ids {
-                    if self.wake_pane(ctx, &pid, WakeStrategy::Resume, false) {
-                        woke += 1;
+                dormant_ids.sort();
+                let count = dormant_ids.len();
+                if count > 0 {
+                    self.enqueue_staggered_wakes(dormant_ids, WakeStrategy::Resume);
+                    self.next_wake_at = None;
+                    self.process_wake_queue(ctx);
+                    if self.wake_queue.is_empty() {
+                        self.show_toast(format!("Woke {count} dormant session(s)"), false);
+                    } else {
+                        self.show_toast(
+                            format!("Resuming {count} dormant session(s)..."),
+                            false,
+                        );
                     }
-                }
-                if woke > 0 {
-                    self.show_toast(format!("Woke {woke} dormant session(s)"), false);
                 }
             }
         }
@@ -3690,6 +4134,10 @@ impl AqroApp {
                     self.quit_confirm_open = false;
                 } else if self.rename_popup.open {
                     self.rename_popup.close();
+                } else if self.settings_modal.open {
+                    self.settings_modal.open = false;
+                } else if self.resume_dialog.open {
+                    self.resume_dialog.close();
                 } else if self.palette_ui.open {
                     self.palette_ui.open = false;
                 } else if self.audit_modal.open {
@@ -4276,6 +4724,52 @@ impl AqroApp {
             self.apply_pane_rename(&pane_id, name, handle, color_idx);
         }
 
+        match render_resume_dialog(
+            ctx,
+            &mut self.resume_dialog,
+            self.task_mgr.settings.startup_resume,
+        ) {
+            ResumeDialogAction::None | ResumeDialogAction::KeepDormant => {}
+            ResumeDialogAction::ResumeSelected(ids) | ResumeDialogAction::ResumeAll(ids) => {
+                if !ids.is_empty() {
+                    let count = ids.len();
+                    self.enqueue_staggered_wakes(ids, WakeStrategy::Resume);
+                    self.next_wake_at = None;
+                    self.process_wake_queue(ctx);
+                    if !self.wake_queue.is_empty() {
+                        self.show_toast(format!("Resuming {count} session(s)..."), false);
+                    }
+                }
+            }
+            ResumeDialogAction::StartFreshClear => {
+                self.start_fresh_clear_dormant(ctx);
+            }
+            ResumeDialogAction::SetStartupResume(mode) => {
+                self.task_mgr.settings.startup_resume = mode;
+                self.task_mgr.save_settings();
+            }
+        }
+
+        match render_settings_modal(
+            ctx,
+            &mut self.settings_modal,
+            &mut self.task_mgr.settings,
+        ) {
+            SettingsAction::None => {}
+            SettingsAction::Changed => {
+                self.task_mgr.save_settings();
+            }
+            SettingsAction::ThemeChanged(new_theme) => {
+                self.theme = new_theme;
+                self.task_mgr.save_settings();
+                apply_theme_visuals(ctx, self.theme);
+            }
+            SettingsAction::TestNotification => {
+                self.task_mgr.save_settings();
+                self.attention.request_test();
+            }
+        }
+
         let urgent_pane_ids: Vec<String> = fleet_entries
             .iter()
             .filter(|e| e.state == AgentActivityState::NeedsYou)
@@ -4464,7 +4958,14 @@ impl eframe::App for AqroApp {
         self.render_ui_frame(ctx);
     }
 
+    /// Fully transparent clear so the floating bubble window gets real per-pixel alpha.
+    /// The main window is still opaque: every pixel of it is covered by painted panels.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.attention.shutdown();
         if self.scratchpad_ui.dirty {
             let _ = self
                 .vault_mgr
@@ -4951,6 +5452,265 @@ mod app_security_tests {
             Some("01a2374d-9999-8888-7777-666666665555")
         );
         drop(reloaded);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_native_session_not_live_twice() {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_s21_live_twice_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let work = dir.join("repo");
+        std::fs::create_dir_all(&work).unwrap();
+        let work_str = work.to_string_lossy().into_owned();
+
+        let shared_uuid = "33333333-3333-4333-8333-333333333333".to_string();
+        let native_ref = crate::types::NativeSessionRef {
+            id: shared_uuid.clone(),
+            exact: true,
+            profile_id: None,
+            captured_at: 1_700_000_000,
+        };
+
+        let ctx = Context::default();
+        let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), dir.clone());
+        let p1 = app.ws_mgr.insert_pane_into_workspace(
+            None,
+            String::new(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            work_str.clone(),
+            vec![],
+            SplitDirection::Horizontal,
+        );
+        let p2 = app.ws_mgr.insert_pane_into_workspace(
+            None,
+            String::new(),
+            AgentType::Claude,
+            "CLAUDE".into(),
+            None,
+            None,
+            work_str.clone(),
+            vec![],
+            SplitDirection::Vertical,
+        );
+        for (pid, name, handle, ref_opt) in [
+            (&p1, "Builder", "@builder", Some(native_ref.clone())),
+            (&p2, "Reviewer", "@reviewer", Some(native_ref)),
+        ] {
+            let p = app.ws_mgr.active_mut().panes.get_mut(pid).unwrap();
+            p.lifecycle = PaneLifecycle::Dormant {
+                last_exit: Some(0),
+                snapshot_lines: Vec::new(),
+            };
+            p.custom_title = Some(name.to_string());
+            p.role_alias = Some(handle.to_string());
+            p.native = ref_opt;
+        }
+
+        // Wake first pane -> succeeds and registers native session lock
+        assert!(app.wake_pane(&ctx, &p1, WakeStrategy::Resume, false));
+        assert!(matches!(
+            app.ws_mgr.active().panes[&p1].lifecycle,
+            PaneLifecycle::Live
+        ));
+
+        // Wake second pane with the same native session ID -> REFUSED (S21)
+        assert!(!app.wake_pane(&ctx, &p2, WakeStrategy::Resume, false));
+        assert!(matches!(
+            app.ws_mgr.active().panes[&p2].lifecycle,
+            PaneLifecycle::Dormant { .. }
+        ));
+        let toast_msg = app
+            .toast
+            .as_ref()
+            .map(|(m, _, _)| m.clone())
+            .unwrap_or_default();
+        assert!(
+            toast_msg.contains("already running in @builder"),
+            "expected S21 refusal toast mentioning @builder, got: {toast_msg:?}"
+        );
+
+        // Explicit --resume <same-uuid> spawn is also refused while p1 is live
+        assert!(app
+            .spawn_pane_in_workspace(
+                None,
+                AgentType::Claude,
+                None,
+                &work_str,
+                None,
+                vec!["--resume".into(), shared_uuid],
+                SplitDirection::Horizontal,
+            )
+            .is_none());
+
+        // Closing p1 releases the S21 registry lock -> p2 can now wake
+        app.remove_pane_with_cleanup(&ctx, &p1);
+        assert!(app.wake_pane(&ctx, &p2, WakeStrategy::Resume, false));
+        assert!(matches!(
+            app.ws_mgr.active().panes[&p2].lifecycle,
+            PaneLifecycle::Live
+        ));
+
+        app.pty_mgr.kill_all();
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_2_3_startup_resume_dialog_staggered_wake_and_last_active() {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_step23_resume_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let home = dir.join("home");
+        let work = dir.join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let work_str = work.to_string_lossy().into_owned();
+
+        // Phase 1: spawn 2 live panes, let PTY emit output, save -> samples last_active_at
+        let (p1, p2);
+        {
+            let ctx = Context::default();
+            let mut app = AqroApp::new_with_ctx_and_home(ctx, home.clone());
+            p1 = app
+                .spawn_pane_in_workspace(
+                    None,
+                    AgentType::Custom,
+                    None,
+                    &work_str,
+                    None,
+                    vec![],
+                    SplitDirection::Horizontal,
+                )
+                .unwrap()
+                .0;
+            p2 = app
+                .spawn_pane_in_workspace(
+                    None,
+                    AgentType::Custom,
+                    None,
+                    &work_str,
+                    None,
+                    vec![],
+                    SplitDirection::Vertical,
+                )
+                .unwrap()
+                .0;
+            // Clear last_active_at so we verify persist_session_state samples from PTY output
+            for pid in [&p1, &p2] {
+                app.ws_mgr.active_mut().panes.get_mut(pid).unwrap().last_active_at = None;
+            }
+            let s1 = app.ws_mgr.active().panes[&p1].session_id.clone();
+            let s2 = app.ws_mgr.active().panes[&p2].session_id.clone();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                let r1 = app.pty_mgr.get(&s1).and_then(|s| s.last_output_epoch_secs());
+                let r2 = app.pty_mgr.get(&s2).and_then(|s| s.last_output_epoch_secs());
+                if r1.is_some() && r2.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            eframe::App::on_exit(&mut app, None);
+        }
+
+        // Phase 2: default StartupResume::Ask opens Welcome-back dialog and spawns 0 PTYs
+        {
+            let ctx = Context::default();
+            let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), home.clone());
+            assert_eq!(app.task_mgr.settings.startup_resume, StartupResume::Ask);
+            assert!(app.resume_dialog.open);
+            assert_eq!(app.resume_dialog.rows.len(), 2);
+            assert!(app.wake_queue.is_empty());
+            assert!(app.ws_mgr.active().panes[&p1].last_active_at.is_some());
+
+            // Test Never setting + StartFreshClear doesn't mutate when we test Keep dormant
+            app.resume_dialog.close();
+            assert!(!app.resume_dialog.open);
+
+            app.task_mgr.settings.startup_resume = StartupResume::Never;
+            app.task_mgr.save_settings();
+            eframe::App::on_exit(&mut app, None);
+        }
+
+        // Phase 3: StartupResume::Never keeps panes dormant with no dialog
+        {
+            let ctx = Context::default();
+            let mut app = AqroApp::new_with_ctx_and_home(ctx, home.clone());
+            assert_eq!(app.task_mgr.settings.startup_resume, StartupResume::Never);
+            assert!(!app.resume_dialog.open);
+            assert!(app.wake_queue.is_empty());
+
+            app.task_mgr.settings.startup_resume = StartupResume::Auto;
+            app.task_mgr.save_settings();
+            eframe::App::on_exit(&mut app, None);
+        }
+
+        // Phase 4: StartupResume::Auto queues staggered wakes (1 pane per 250ms)
+        {
+            let ctx = Context::default();
+            let mut app = AqroApp::new_with_ctx_and_home(ctx.clone(), home.clone());
+            assert_eq!(app.task_mgr.settings.startup_resume, StartupResume::Auto);
+            assert!(!app.resume_dialog.open);
+            assert_eq!(app.wake_queue.len(), 2);
+
+            let step_frame = |app: &mut AqroApp, ctx: &Context| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| {
+                    app.render_ui_frame(ctx);
+                });
+            };
+            let live_panes = |app: &AqroApp| -> usize {
+                app.ws_mgr
+                    .active()
+                    .panes
+                    .values()
+                    .filter(|p| matches!(p.lifecycle, PaneLifecycle::Live))
+                    .count()
+            };
+
+            // First frame wakes exactly 1 pane, leaving 1 in the staggered queue
+            step_frame(&mut app, &ctx);
+            assert_eq!(live_panes(&app), 1);
+            assert_eq!(app.wake_queue.len(), 1);
+
+            // Immediate second frame before 250ms does NOT wake the 2nd pane yet
+            step_frame(&mut app, &ctx);
+            assert_eq!(live_panes(&app), 1);
+            assert_eq!(app.wake_queue.len(), 1);
+
+            // After 250ms elapses, next frame wakes the 2nd pane
+            std::thread::sleep(Duration::from_millis(270));
+            step_frame(&mut app, &ctx);
+            assert_eq!(live_panes(&app), 2);
+            assert!(app.wake_queue.is_empty());
+
+            // Test start_fresh_clear_dormant clears dormant panes
+            app.pty_mgr.kill_all();
+            for p in app.ws_mgr.active_mut().panes.values_mut() {
+                p.lifecycle = PaneLifecycle::Dormant {
+                    last_exit: Some(0),
+                    snapshot_lines: Vec::new(),
+                };
+                p.session_id.clear();
+            }
+            app.start_fresh_clear_dormant(&ctx);
+            assert!(app.ws_mgr.active().panes.is_empty());
+
+            app.pty_mgr.kill_all();
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

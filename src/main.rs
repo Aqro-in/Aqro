@@ -5,6 +5,7 @@
 mod app;
 mod crew;
 mod managers;
+mod notify;
 mod theme;
 mod tiling;
 mod types;
@@ -36,7 +37,10 @@ fn main() -> eframe::Result<()> {
         .with_title("Aqro — Agent Fleet & Terminal Orchestrator")
         .with_decorations(false) // Custom Apple-inspired unified frameless window chrome
         .with_inner_size([1360.0, 840.0])
-        .with_min_inner_size([860.0, 560.0]);
+        .with_min_inner_size([860.0, 560.0])
+        // Required so the GL config has an alpha channel for the floating attention bubble's
+        // soft rounded edges. The main window itself is painted fully opaque.
+        .with_transparent(true);
 
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);

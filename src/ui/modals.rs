@@ -2988,6 +2988,7 @@ pub enum PaletteCommand {
     OpenBroadcast,
     OpenAuditLog,
     OpenShortcuts,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3388,6 +3389,11 @@ pub fn render_omni_spotlight(
             "View Keyboard Shortcuts Reference",
             "Ctrl+/",
             PaletteCommand::OpenShortcuts,
+        ),
+        (
+            "Open Studio Settings (Startup Resume)",
+            "",
+            PaletteCommand::OpenSettings,
         ),
     ];
 

@@ -17,6 +17,38 @@ pub struct FrecencyRecord {
     pub last_used_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum StartupResume {
+    #[default]
+    Ask,
+    Auto,
+    Never,
+}
+
+impl StartupResume {
+    pub const ALL: [StartupResume; 3] = [
+        StartupResume::Ask,
+        StartupResume::Auto,
+        StartupResume::Never,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            StartupResume::Ask => "Ask",
+            StartupResume::Auto => "Auto",
+            StartupResume::Never => "Never",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            StartupResume::Ask => "Show Welcome-back dialog when dormant panes exist",
+            StartupResume::Auto => "Auto-resume dormant panes on startup",
+            StartupResume::Never => "Keep restored panes dormant on startup",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -34,6 +66,23 @@ pub struct AppSettings {
     pub restore_sessions: bool,
     #[serde(default)]
     pub default_policy: ExecutionPolicy,
+    #[serde(default)]
+    pub startup_resume: StartupResume,
+    /// Native desktop toast when an agent needs you while Aqro is in the background.
+    #[serde(default = "default_true")]
+    pub notify_desktop: bool,
+    /// Cute chime alongside attention notifications.
+    #[serde(default = "default_true")]
+    pub notify_sound: bool,
+    /// Floating always-on-top status bubble while Aqro is in the background.
+    #[serde(default = "default_true")]
+    pub notify_bubble: bool,
+    /// Also ping when an agent finishes a long turn (not only when it is blocked on input).
+    #[serde(default = "default_true")]
+    pub notify_on_done: bool,
+    /// Last bubble center (physical screen pixels) after the user dragged it.
+    #[serde(default)]
+    pub bubble_center: Option<[f32; 2]>,
 }
 
 impl Default for AppSettings {
@@ -46,6 +95,12 @@ impl Default for AppSettings {
             external_editor: String::new(),
             restore_sessions: true,
             default_policy: ExecutionPolicy::default(),
+            startup_resume: StartupResume::Ask,
+            notify_desktop: true,
+            notify_sound: true,
+            notify_bubble: true,
+            notify_on_done: true,
+            bubble_center: None,
         }
     }
 }
@@ -428,5 +483,39 @@ impl TaskBoardManager {
 impl Default for TaskBoardManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_resume_serde_defaults_to_ask_for_legacy_settings_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "aqro_tasks_settings_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = r#"{
+  "theme": "AqroReserve",
+  "sidebarCollapsed": true,
+  "restoreSessions": true,
+  "defaultPolicy": "Guarded"
+}"#;
+        std::fs::write(dir.join("settings.json"), legacy).unwrap();
+
+        let mut mgr = TaskBoardManager::with_dir(dir.clone());
+        assert_eq!(mgr.settings.startup_resume, StartupResume::Ask);
+        assert!(mgr.settings.sidebar_collapsed);
+
+        for mode in StartupResume::ALL {
+            mgr.settings.startup_resume = mode;
+            mgr.save_settings();
+            let reloaded = TaskBoardManager::with_dir(dir.clone());
+            assert_eq!(reloaded.settings.startup_resume, mode);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

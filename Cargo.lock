@@ -192,6 +192,7 @@ dependencies = [
  "keyring",
  "nucleo-matcher",
  "portable-pty",
+ "raw-window-handle",
  "regex",
  "rfd",
  "rusqlite",
@@ -202,6 +203,8 @@ dependencies = [
  "ureq",
  "uuid",
  "vt100",
+ "windows",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -16,6 +16,12 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 
 pub fn aqro_home() -> PathBuf {
+    // `AQRO_HOME` lets QA / profiling runs use an isolated state dir instead of ~/.aqro.
+    if let Some(custom) = std::env::var_os("AQRO_HOME").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(custom);
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
     let dir = dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".aqro");

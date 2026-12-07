@@ -893,6 +893,105 @@ pub fn resolve_wake_resume_args(pane: &PaneState) -> Vec<String> {
     args
 }
 
+fn flag_value<'a>(args: &'a [String], long_flags: &[&str]) -> Option<&'a str> {
+    for (idx, arg) in args.iter().enumerate() {
+        for flag in long_flags {
+            if arg == flag {
+                return args.get(idx + 1).map(String::as_str);
+            }
+            if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts an explicit native session ID from user/profile launch args if present and valid (S18/S21).
+pub fn extract_explicit_native_id(agent: AgentType, args: &[String]) -> Option<String> {
+    let candidate = match agent {
+        AgentType::Claude => flag_value(args, &["--session-id", "--resume", "-r"]),
+        AgentType::Codex => {
+            let mut found = None;
+            for (idx, a) in args.iter().enumerate() {
+                if a == "resume" {
+                    if let Some(next) = args.get(idx + 1) {
+                        if !next.starts_with('-') {
+                            found = Some(next.as_str());
+                        }
+                    }
+                    break;
+                }
+            }
+            found
+        }
+        AgentType::Agy => flag_value(args, &["--conversation"]),
+        AgentType::Hermes => flag_value(args, &["--resume"]),
+        AgentType::OpenCode => flag_value(args, &["-s", "--session"]),
+        AgentType::Gemini | AgentType::Aider | AgentType::Custom => None,
+    }?;
+    let trimmed = candidate.trim();
+    if is_valid_native_session_id(agent, trimmed) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// S21: In-memory registry preventing the same native CLI session from being live in two panes simultaneously.
+#[derive(Debug, Default, Clone)]
+pub struct LiveNativeSessionRegistry {
+    active: HashMap<(AgentType, String), String>,
+}
+
+impl LiveNativeSessionRegistry {
+    fn canonical_key(agent: AgentType, id: &str) -> String {
+        let trimmed = id.trim();
+        if agent == AgentType::Claude {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    /// Returns the pane ID currently holding `(agent, native_id)` live, if any.
+    pub fn owner_of(&self, agent: AgentType, native_id: &str) -> Option<&str> {
+        let key = Self::canonical_key(agent, native_id);
+        self.active.get(&(agent, key)).map(String::as_str)
+    }
+
+    /// Attempts to lock `(agent, native_id)` for `pane_id`.
+    /// Returns `Err(existing_owner_pane_id)` if another pane already holds it live.
+    pub fn try_acquire(
+        &mut self,
+        agent: AgentType,
+        native_id: &str,
+        pane_id: &str,
+    ) -> Result<(), String> {
+        if !is_valid_native_session_id(agent, native_id) {
+            return Ok(());
+        }
+        let key = (agent, Self::canonical_key(agent, native_id));
+        if let Some(owner) = self.active.get(&key) {
+            if owner != pane_id {
+                return Err(owner.clone());
+            }
+        }
+        self.active.insert(key, pane_id.to_string());
+        Ok(())
+    }
+
+    /// Releases any native session lock held by `pane_id`.
+    pub fn release_pane(&mut self, pane_id: &str) {
+        self.active.retain(|_, owner| owner != pane_id);
+    }
+
+    /// Removes locks for panes whose process is no longer live.
+    pub fn prune_non_live(&mut self, mut is_pane_live: impl FnMut(&str) -> bool) {
+        self.active.retain(|_, owner| is_pane_live(owner));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1677,5 +1776,64 @@ mod tests {
         let exit_res = exit_got.expect("trigger_on_exit must probe immediately off UI thread");
         assert_eq!(exit_res.pane_id, "pane-2");
         assert_eq!(exit_res.native.id, "ses_exit_found_99");
+    }
+
+    #[test]
+    fn live_native_session_registry_blocks_duplicate_and_allows_after_release() {
+        let mut reg = LiveNativeSessionRegistry::default();
+        let uuid_upper = "11111111-1111-4111-8111-11111111111A";
+        let uuid_lower = "11111111-1111-4111-8111-11111111111a";
+
+        assert!(reg.try_acquire(AgentType::Claude, uuid_lower, "pane-1").is_ok());
+        // Idempotent for same pane
+        assert!(reg.try_acquire(AgentType::Claude, uuid_lower, "pane-1").is_ok());
+        // Different pane with same UUID (even different case) is blocked (S21)
+        assert_eq!(
+            reg.try_acquire(AgentType::Claude, uuid_upper, "pane-2"),
+            Err("pane-1".to_string())
+        );
+        assert_eq!(reg.owner_of(AgentType::Claude, uuid_upper), Some("pane-1"));
+
+        // Different agent with same string is independent
+        assert!(reg.try_acquire(AgentType::Codex, uuid_lower, "pane-3").is_ok());
+
+        // Release pane-1 -> pane-2 can now acquire
+        reg.release_pane("pane-1");
+        assert_eq!(reg.owner_of(AgentType::Claude, uuid_lower), None);
+        assert!(reg.try_acquire(AgentType::Claude, uuid_lower, "pane-2").is_ok());
+
+        // Prune non-live
+        reg.prune_non_live(|pid| pid == "pane-3");
+        assert_eq!(reg.owner_of(AgentType::Claude, uuid_lower), None);
+        assert_eq!(reg.owner_of(AgentType::Codex, uuid_lower), Some("pane-3"));
+    }
+
+    #[test]
+    fn extract_explicit_native_id_parses_agent_flags() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        assert_eq!(
+            extract_explicit_native_id(AgentType::Claude, &["--resume".into(), id.into()]),
+            Some(id.to_string())
+        );
+        assert_eq!(
+            extract_explicit_native_id(AgentType::Claude, &[format!("--session-id={id}")]),
+            Some(id.to_string())
+        );
+        assert_eq!(
+            extract_explicit_native_id(AgentType::Codex, &["resume".into(), "--last".into()]),
+            None
+        );
+        assert_eq!(
+            extract_explicit_native_id(AgentType::Codex, &["resume".into(), "01a2374d-1".into()]),
+            Some("01a2374d-1".to_string())
+        );
+        assert_eq!(
+            extract_explicit_native_id(AgentType::Agy, &["--conversation".into(), "conv-123".into()]),
+            Some("conv-123".to_string())
+        );
+        assert_eq!(
+            extract_explicit_native_id(AgentType::OpenCode, &["-s".into(), "ses_abc".into()]),
+            Some("ses_abc".to_string())
+        );
     }
 }

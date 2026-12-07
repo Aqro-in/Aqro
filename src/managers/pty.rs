@@ -312,6 +312,16 @@ impl TerminalSession {
         self.burst_bytes.store(0, Ordering::Release);
     }
 
+    /// Returns the epoch seconds of the most recent PTY output chunk, if any output was received.
+    pub fn last_output_epoch_secs(&self) -> Option<i64> {
+        let ms = self.last_raw_output_ms.load(Ordering::Acquire);
+        if ms == 0 {
+            None
+        } else {
+            Some((ms / 1000) as i64)
+        }
+    }
+
     pub fn is_ready_for_brief(&self) -> bool {
         let up = self.started_at.elapsed().as_millis() as u64;
         if up < 900 {

@@ -9,6 +9,7 @@ pub mod link_detector;
 pub mod modals;
 pub mod rename_popup;
 pub mod resume_dialog;
+pub mod settings_modal;
 pub mod sidebar;
 pub mod syntax;
 pub mod terminal_view;

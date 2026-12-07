@@ -36,6 +36,12 @@
    - Isolated multi-account profiles (`Alt+P`) with OS credential vault / redacted env inspection, plus a SHA-256 hash-chained **Audit Log** (`src/managers/audit.rs`, `Alt+A`).
    - Prompt Vault templates (`{{branch}}`, `{{diff}}`, `{{file}}`, `{{input:...}}`) with live `TemplatePreview` and token estimates.
 
+6. **Desktop Attention Notifications & Floating Bubble (`src/notify/`)**
+   - When Aqro is in the background and a Claude Code / Antigravity (or any) agent **needs your input**, **finishes a long turn**, or **crashes**, Aqro sends a native Windows toast plus a small synthesized chime.
+   - A tiny always-on-top **bubble** (Wispr Flow style) floats above the taskbar while you're tabbed out: a cute blob mascot with a live waveform while agents work, an amber count badge when someone needs you, and a spring-animated expansion that shows *who* needs you and the actual prompt.
+   - **Click** the bubble or toast → jumps straight to that pane. **Drag** it anywhere (position remembered). **Right-click / ×** dismisses. It never steals keyboard focus and stays out of the taskbar and Alt+Tab.
+   - Toggle desktop toasts, sound, bubble, and "finished" pings in **Studio Settings → Notifications** (with a *Send test notification* button).
+
 ---
 
 ## ⌨️ Keyboard Shortcuts

@@ -678,6 +678,12 @@ fn p1_app_restart_restores_dormant_panes_and_all_three_wake_strategies_plus_wake
             0,
             "restart must NOT auto-spawn PTYs for Dormant panes"
         );
+        assert!(
+            h2.app.resume_dialog.open,
+            "Ask startup_resume default must open Welcome-back dialog when dormant panes exist"
+        );
+        h2.click_text("Keep dormant", true, None);
+        assert!(!h2.app.resume_dialog.open);
         let ws = h2.app.ws_mgr.active();
         assert_eq!(ws.panes.len(), 3, "all 3 panes must restore across splits");
         for pid in [&p1, &p2, &p3] {
@@ -734,11 +740,17 @@ fn p1_app_restart_restores_dormant_panes_and_all_three_wake_strategies_plus_wake
                 .count()
         };
         assert_eq!(live3(&h3), 0);
+        assert!(h3.app.resume_dialog.open);
+        h3.click_text("Keep dormant", true, None);
+        assert!(!h3.app.resume_dialog.open);
         h3.click_text("▶ Wake All", false, Some(h3.header_region()));
-        assert_eq!(
-            live3(&h3),
-            3,
-            "WakeAllDormant should wake all 3 dormant panes in active workspace"
+        assert!(
+            wait_until(Duration::from_secs(3), || {
+                h3.step(vec![]);
+                live3(&h3) == 3
+            }),
+            "WakeAllDormant should wake all 3 dormant panes in active workspace (live={})",
+            live3(&h3)
         );
     }
 }
